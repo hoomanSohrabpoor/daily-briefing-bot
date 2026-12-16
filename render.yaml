@@ -1,0 +1,17 @@
+# Render Blueprint: describes the service so Render can create it from this repo.
+# Secret values are typed into Render's dashboard (sync: false), never stored here.
+services:
+  - type: web
+    name: daily-briefing-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: OWNER_ID
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false

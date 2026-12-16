@@ -1,0 +1,99 @@
+"""Scheduled jobs: the morning briefing, the evening check, the weekly report and snoozes."""
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import datetime, time, timedelta
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
+
+from app import briefing, config, db, tasks
+from app.telegram import Telegram
+
+logger = logging.getLogger(__name__)
+
+Sender = Callable[[Telegram], Awaitable[None]]
+JOBS: dict[str, Sender] = {
+    "morning": briefing.send_morning,
+    "evening": briefing.send_evening,
+    "weekly": briefing.send_weekly,
+}
+
+# The running scheduler, so a button tap can add a one-time job (snooze).
+_scheduler: AsyncIOScheduler | None = None
+
+
+def _parse(time_text: str) -> time:
+    hour, minute = (int(part) for part in time_text.split(":"))
+    return time(hour, minute)
+
+
+def _at(time_text: str, day_of_week: str = "*") -> CronTrigger:
+    """'08:00' -> a trigger that fires at 08:00 in our time zone (every day by default)."""
+    at = _parse(time_text)
+    return CronTrigger(day_of_week=day_of_week, hour=at.hour, minute=at.minute, timezone=config.TIMEZONE)
+
+
+async def run_once(job: str, telegram: Telegram) -> None:
+    """Send a scheduled message at most once per day.
+
+    Both the scheduler and the startup catch-up call this, so the day it was sent
+    is saved in the database and checked first.
+    """
+    key = f"{job}_sent"
+    day = tasks.today().isoformat()
+    with db.connect() as conn:
+        if db.get_state(conn, key) == day:
+            return
+    await JOBS[job](telegram)
+    with db.connect() as conn:
+        db.set_state(conn, key, day)
+
+
+async def catch_up(telegram: Telegram) -> None:
+    """After a restart, send today's message if its time already passed while the bot was off."""
+    now = datetime.now(config.TIMEZONE)
+    clock = now.time()
+    try:
+        if _parse(config.MORNING_TIME) <= clock < _parse(config.EVENING_TIME):
+            await run_once("morning", telegram)
+        elif clock >= _parse(config.EVENING_TIME):
+            await run_once("evening", telegram)
+        weekly_day = config.WEEKLY_REPORT_DAY.lower()[:3]
+        if tasks.WEEKDAYS[now.weekday()] == weekly_day and clock >= _parse(config.WEEKLY_REPORT_TIME):
+            await run_once("weekly", telegram)
+    except Exception:
+        logger.exception("Catch-up after restart failed")
+
+
+def create_scheduler(telegram: Telegram) -> AsyncIOScheduler:
+    global _scheduler
+    scheduler = AsyncIOScheduler(timezone=config.TIMEZONE)
+    # misfire_grace_time: if the computer was asleep at 08:00 and wakes up within
+    # an hour, still send it. coalesce: if several runs were missed, send only one.
+    options = {"misfire_grace_time": 3600, "coalesce": True}
+    scheduler.add_job(run_once, _at(config.MORNING_TIME), args=["morning", telegram], id="morning", **options)
+    scheduler.add_job(run_once, _at(config.EVENING_TIME), args=["evening", telegram], id="evening", **options)
+    scheduler.add_job(
+        run_once,
+        _at(config.WEEKLY_REPORT_TIME, config.WEEKLY_REPORT_DAY),
+        args=["weekly", telegram],
+        id="weekly",
+        **options,
+    )
+    _scheduler = scheduler
+    return scheduler
+
+
+def snooze_evening(telegram: Telegram, minutes: int) -> datetime:
+    """Send the evening check again in `minutes`. A new snooze replaces an older one.
+
+    Snoozes live in memory only, so a server restart forgets them.
+    """
+    if _scheduler is None:
+        raise RuntimeError("The scheduler is not running.")
+    run_at = datetime.now(config.TIMEZONE) + timedelta(minutes=minutes)
+    _scheduler.add_job(
+        briefing.send_evening, DateTrigger(run_at), args=[telegram], id="snooze", replace_existing=True
+    )
+    return run_at

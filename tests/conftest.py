@@ -1,0 +1,75 @@
+"""Shared test setup: fake settings, a fresh database per test, a fake Telegram, no network."""
+import os
+
+# Set before the app is imported. load_dotenv() never overrides these, so tests never use the real .env values.
+os.environ.update({
+    "BOT_TOKEN": "123:test-token",
+    "OWNER_ID": "1000",
+    "WEBHOOK_SECRET": "test-secret",
+    "PROXY_URL": "",
+    "PUBLIC_URL": "",
+    "RENDER_EXTERNAL_URL": "",
+    "DATABASE_URL": "sqlite://",
+})
+
+import pytest  # noqa: E402
+from sqlalchemy import text  # noqa: E402
+
+from app import db, weather  # noqa: E402
+
+OWNER = 1000
+STRANGER = 2000
+
+
+class FakeTelegram:
+    """Records what the bot would send instead of calling Telegram."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, chat_id, text, keyboard=None):
+        self.sent.append({"kind": "send", "chat_id": chat_id, "text": text, "keyboard": keyboard})
+
+    async def edit_message(self, chat_id, message_id, text, keyboard=None):
+        self.sent.append({"kind": "edit", "chat_id": chat_id, "text": text, "keyboard": keyboard})
+
+    async def answer_callback(self, callback_query_id, text=None):
+        self.sent.append({"kind": "answer", "text": text})
+
+    @property
+    def last(self):
+        return self.sent[-1] if self.sent else None
+
+
+def buttons(keyboard: dict) -> list[str]:
+    return [button["text"] for row in keyboard["inline_keyboard"] for button in row]
+
+
+@pytest.fixture(autouse=True)
+def database(tmp_path):
+    """A new, empty database for every test, built with the real migrations.
+
+    SQLite by default. Set TEST_DATABASE_URL to run the same tests on Postgres (the CI does this).
+    """
+    postgres_url = os.environ.get("TEST_DATABASE_URL")
+    engine = db.configure(postgres_url or f"sqlite:///{(tmp_path / 'test.db').as_posix()}")
+    db.migrate()
+    yield
+    if postgres_url:
+        with engine.begin() as conn:
+            conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
+    engine.dispose()
+    db.engine().dispose()
+
+
+@pytest.fixture(autouse=True)
+def no_weather_network(monkeypatch):
+    async def no_weather():
+        return None
+
+    monkeypatch.setattr(weather, "fetch_today", no_weather)
+
+
+@pytest.fixture
+def telegram():
+    return FakeTelegram()

@@ -1,0 +1,11 @@
+# Run the bot locally in Docker:  docker compose up --build
+# Settings come from .env. The SQLite database is kept in ./data on your computer.
+services:
+  bot:
+    build: .
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

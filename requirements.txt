@@ -1,0 +1,10 @@
+alembic
+apscheduler<4
+fastapi
+httpx
+jdatetime
+psycopg[binary]
+python-dotenv
+sqlalchemy>=2,<3
+tzdata
+uvicorn

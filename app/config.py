@@ -1,0 +1,45 @@
+import os
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+OWNER_ID = int(os.environ["OWNER_ID"])
+# Telegram sends this back in a header on every webhook call, so we know the call is real.
+WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
+# Telegram is blocked in Iran, so locally we go through the VPN's proxy.
+# Leave PROXY_URL empty to connect directly (for example on a server).
+PROXY_URL = os.environ.get("PROXY_URL") or None
+# The server's public address. When set, the webhook is registered on startup.
+# Render sets RENDER_EXTERNAL_URL by itself.
+PUBLIC_URL = (os.environ.get("PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").rstrip("/")
+
+# "Today" and all schedules use this time zone, not the computer's.
+TIMEZONE = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Tehran"))
+CITY_NAME = os.environ.get("CITY_NAME", "Rasht")
+CITY_LATITUDE = float(os.environ.get("CITY_LATITUDE", "37.28"))
+CITY_LONGITUDE = float(os.environ.get("CITY_LONGITUDE", "49.58"))
+MORNING_TIME = os.environ.get("MORNING_TIME", "08:00")
+EVENING_TIME = os.environ.get("EVENING_TIME", "21:00")
+WEEKLY_REPORT_DAY = os.environ.get("WEEKLY_REPORT_DAY", "sun")  # mon, tue, ... sun
+WEEKLY_REPORT_TIME = os.environ.get("WEEKLY_REPORT_TIME", "20:00")
+
+
+def _database_url() -> str:
+    """A local SQLite file by default; Postgres (for example Neon) when DATABASE_URL is set."""
+    url = os.environ.get("DATABASE_URL", "")
+    if not url:
+        path = Path(__file__).resolve().parent.parent / "data" / "bot.db"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return f"sqlite:///{path.as_posix()}"
+    # Hosts give "postgres://" or "postgresql://"; SQLAlchemy needs to know the driver (psycopg 3).
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg://" + url.removeprefix(prefix)
+    return url
+
+
+DATABASE_URL = _database_url()
