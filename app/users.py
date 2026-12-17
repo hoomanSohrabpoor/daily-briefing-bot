@@ -31,14 +31,27 @@ def all_active(conn: Connection) -> list[User]:
     return [_user(row) for row in conn.execute(select(u).where(u.c.active == 1).order_by(u.c.joined_at))]
 
 
+# Phones change what people type: Persian/Arabic keyboards give different digits and add invisible
+# direction marks, and "smart punctuation" turns "-" into long dashes. Map all of those to plain ASCII.
+_PLAIN = str.maketrans(
+    "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩‐‑‒–—―−",
+    "01234567890123456789-------",
+    "​‌‍‎‏⁦⁧⁨⁩‪‫‬‭‮﻿",
+)
+
+
+def _normalize_code(code: str) -> str:
+    return code.translate(_PLAIN).strip().lower()
+
+
 def invite_code_is_valid(code: str) -> bool:
     """Joining is closed when no INVITE_CODE is set. compare_digest: no timing leaks.
 
-    Upper/lower case doesn't matter: people type codes on phones.
+    Case, Persian digits, invisible marks and dash styles don't matter: people type codes on phones.
     """
     if not config.INVITE_CODE:
         return False
-    return hmac.compare_digest(code.strip().lower().encode(), config.INVITE_CODE.lower().encode())
+    return hmac.compare_digest(_normalize_code(code).encode(), _normalize_code(config.INVITE_CODE).encode())
 
 
 def join(conn: Connection, user_id: int, chat_id: int, name: str) -> User:

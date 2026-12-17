@@ -116,6 +116,9 @@ def _join(conn, message: dict, code: str) -> Reply:
         # Tapping "/join" sends it right away, without the code.
         return Reply("Send the code in the same message, like this: /join yourcode")
     if not users.invite_code_is_valid(code):
+        # Only lengths, never the codes themselves: enough to spot a missing setting or a typo.
+        logger.info("Wrong invite code from %s (got %d characters, expected %d)",
+                    message["from"]["id"], len(code), len(config.INVITE_CODE))
         return Reply("That invite code isn't right. Ask the person who invited you.")
     sender = message["from"]
     name = " ".join(filter(None, [sender.get("first_name"), sender.get("last_name")]))

@@ -45,6 +45,12 @@ def test_join_ignores_upper_and_lower_case(telegram):
     assert "Welcome" in say(telegram, f"/join  {INVITE_CODE.upper()} ", user=FRIEND)["text"]
 
 
+def test_join_accepts_codes_typed_on_a_persian_keyboard(telegram, monkeypatch):
+    monkeypatch.setattr(config, "INVITE_CODE", "rasht-sunny-4821")
+    typed = "‏rasht—sunny–۴۸۲۱‌"     # direction mark, long dashes, Persian digits, half-space
+    assert "Welcome" in say(telegram, f"/join {typed}", user=FRIEND)["text"]
+
+
 def test_joining_is_closed_without_an_invite_code(telegram, monkeypatch):
     monkeypatch.setattr(config, "INVITE_CODE", "")
     assert "isn't right" in say(telegram, "/join anything", user=FRIEND)["text"]

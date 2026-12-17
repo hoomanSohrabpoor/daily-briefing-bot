@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.migrate()
+    logger.info("Joining is %s", "open (INVITE_CODE is set)" if config.INVITE_CODE else "closed (no INVITE_CODE)")
     # One shared Telegram client for the whole app, closed cleanly on shutdown.
     app.state.telegram = Telegram()
     if config.PUBLIC_URL and config.WEBHOOK_SECRET:
