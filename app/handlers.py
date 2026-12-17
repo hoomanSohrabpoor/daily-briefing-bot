@@ -126,11 +126,46 @@ def _join(conn, message: dict, code: str) -> Reply:
                     message["from"]["id"], len(code), len(config.INVITE_CODE))
         return Reply("That invite code isn't right. Ask the person who invited you.")
     sender = message["from"]
-    name = " ".join(filter(None, [sender.get("first_name"), sender.get("last_name")]))
-    member = users.join(conn, sender["id"], message["chat"]["id"], name)
+    member = users.join(conn, sender["id"], message["chat"]["id"], _full_name(sender))
     logger.info("User %s joined", sender["id"])
-    welcome = f"Welcome, {escape(name) or 'friend'}! 👋\n\n"
-    return Reply(welcome + cmd_help(conn, member, "", tasks.today()).text)
+    welcome = f"Welcome, {escape(member.name) or 'friend'}! 👋\n\n"
+    return Reply(
+        welcome + cmd_help(conn, member, "", tasks.today()).text,
+        notify=[(config.OWNER_ID, f"✅ {_describe(sender)} joined with the invite code.")],
+    )
+
+
+def _start_from_stranger(conn, message: dict) -> Reply:
+    """A non-member pressed Start: show the /join hint, and tell the owner (only the first time)."""
+    sender = message["from"]
+    seen_key = f"start_seen:{sender['id']}"
+    if db.get_state(conn, seen_key):
+        return Reply(NOT_A_MEMBER)
+    db.set_state(conn, seen_key, tasks.today().isoformat())
+    note = f"👀 {_describe(sender)} started your bot. They're not a member yet."
+    return Reply(NOT_A_MEMBER, notify=[(config.OWNER_ID, note)])
+
+
+def _full_name(sender: dict) -> str:
+    return " ".join(filter(None, [sender.get("first_name"), sender.get("last_name")]))
+
+
+def _describe(sender: dict) -> str:
+    """'Sam (@sam_123, ID 123456789)' as HTML. Names are chosen by users, so they are escaped."""
+    details = [f"@{escape(sender['username'])}"] if sender.get("username") else []
+    details.append(f"ID <code>{sender['id']}</code>")
+    return f"<b>{escape(_full_name(sender)) or 'Someone'}</b> ({', '.join(details)})"
+
+
+async def _send(telegram: Telegram, chat_id: int, reply: Reply) -> None:
+    """Send the reply, then any notes for other people. A failed note never breaks the reply."""
+    await telegram.send_message(chat_id, reply.text, reply.keyboard)
+    for other_chat_id, text in reply.notify:
+        try:
+            await telegram.send_message(other_chat_id, text)
+        except TelegramError:
+            # For example, they had already blocked the bot. The main action still happened.
+            logger.info("Could not notify chat %s", other_chat_id)
 
 
 async def handle_update(update: dict, telegram: Telegram) -> None:
@@ -158,12 +193,12 @@ async def handle_update(update: dict, telegram: Telegram) -> None:
             if command == "/join":
                 reply = _join(conn, message, args)
             elif command == "/start":
-                reply = Reply(NOT_A_MEMBER)
+                reply = _start_from_stranger(conn, message)
             else:
                 logger.info("Ignored a message from non-member %s", user_id)
                 return
     if user is None:
-        await telegram.send_message(message["chat"]["id"], reply.text)
+        await _send(telegram, message["chat"]["id"], reply)
         return
 
     if command == "/briefing":
@@ -181,13 +216,7 @@ async def handle_update(update: dict, telegram: Telegram) -> None:
                 reply = handler(conn, user, args, tasks.today())
         except tasks.TaskError as error:
             reply = Reply(escape(str(error)))
-    await telegram.send_message(message["chat"]["id"], reply.text, reply.keyboard)
-    for chat_id, text in reply.notify:
-        try:
-            await telegram.send_message(chat_id, text)
-        except TelegramError:
-            # For example, they had already blocked the bot. The main action still happened.
-            logger.info("Could not notify chat %s", chat_id)
+    await _send(telegram, message["chat"]["id"], reply)
 
 
 def _parse_button(data: str) -> tuple[str, int | None, date, bool]:

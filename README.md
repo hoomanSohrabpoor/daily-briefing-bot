@@ -22,7 +22,8 @@ pytest · Docker · GitHub Actions
   and messages; nobody can see or change anyone else's. Everyone else is ignored. The code check ignores
   letter case, Persian/Arabic digits, invisible direction marks and dash styles, so codes typed on phones work.
 - **Owner tools:** `/users` lists who uses the bot, `/kick ID` removes someone and tells them (their history
-  is kept). The owner can never be locked out, even after blocking the bot.
+  is kept). The owner can never be locked out, even after blocking the bot. The owner also gets a note when
+  a stranger starts the bot (once per person) and when someone joins.
 - **Survives restarts:** a briefing missed while the server was down is sent when it comes back, and never twice.
 - **Careful snoozes:** a reminder snoozed past midnight still shows the evening it came from, and removed users
   don't get pending reminders.

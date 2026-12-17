@@ -4,14 +4,20 @@ from app import config, db, handlers, scheduler, tasks, users
 from tests.conftest import FRIEND, INVITE_CODE, OWNER, STRANGER, buttons
 
 
-def say(telegram, text, user=OWNER, chat_type="private"):
-    """Send a message as `user`; returns the bot's reply, or None if it didn't answer."""
+def say(telegram, text, user=OWNER, chat_type="private", first_name="Sam", username=None):
+    """Send a message as `user`; returns the bot's last reply to them, or None if it didn't answer them."""
     telegram.sent.clear()
+    sender = {"id": user, "first_name": first_name, **({"username": username} if username else {})}
     update = {"update_id": 1, "message": {
-        "from": {"id": user, "first_name": "Sam"}, "chat": {"id": user, "type": chat_type}, "text": text,
+        "from": sender, "chat": {"id": user, "type": chat_type}, "text": text,
     }}
     asyncio.run(handlers.handle_update(update, telegram))
-    return telegram.last
+    replies = [s for s in telegram.sent if s["chat_id"] == user]
+    return replies[-1] if replies else None
+
+
+def notes_to_owner(telegram):
+    return [s["text"] for s in telegram.sent if s["chat_id"] == OWNER]
 
 
 def tap(telegram, data, user=OWNER):
@@ -27,6 +33,23 @@ def test_strangers_are_ignored_except_for_start_and_join(telegram):
     assert say(telegram, "/tasks", user=STRANGER) is None
     assert tap(telegram, f"toggle:1:{tasks.today()}:m", user=STRANGER) == []
     assert "/join CODE" in say(telegram, "/start", user=STRANGER)["text"]
+
+
+def test_owner_hears_when_a_stranger_starts_the_bot_once(telegram):
+    say(telegram, "/start", user=STRANGER, first_name="<b>Eve</b>", username="eve_99")
+    [note] = notes_to_owner(telegram)
+    assert "started your bot" in note and "@eve_99" in note and str(STRANGER) in note
+    assert "&lt;b&gt;Eve&lt;/b&gt;" in note                     # their name can't break the HTML
+    say(telegram, "/start", user=STRANGER)
+    assert notes_to_owner(telegram) == []                        # pressing Start again: no new note
+
+
+def test_owner_hears_when_someone_joins(telegram):
+    say(telegram, f"/join {INVITE_CODE}", user=FRIEND)
+    [note] = notes_to_owner(telegram)
+    assert "joined with the invite code" in note and str(FRIEND) in note
+    say(telegram, "/join wrong", user=STRANGER)
+    assert notes_to_owner(telegram) == []                        # a wrong code doesn't bother the owner
 
 
 def test_join_with_the_invite_code(telegram):
