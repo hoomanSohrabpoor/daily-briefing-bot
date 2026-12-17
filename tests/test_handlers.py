@@ -37,9 +37,17 @@ def test_join_with_the_invite_code(telegram):
     assert "already in" in say(telegram, f"/join {INVITE_CODE}", user=FRIEND)["text"]
 
 
+def test_join_without_a_code_explains_how(telegram):
+    assert "same message" in say(telegram, "/join", user=FRIEND)["text"]
+
+
+def test_join_ignores_upper_and_lower_case(telegram):
+    assert "Welcome" in say(telegram, f"/join  {INVITE_CODE.upper()} ", user=FRIEND)["text"]
+
+
 def test_joining_is_closed_without_an_invite_code(telegram, monkeypatch):
     monkeypatch.setattr(config, "INVITE_CODE", "")
-    assert "isn't right" in say(telegram, "/join ", user=FRIEND)["text"]
+    assert "isn't right" in say(telegram, "/join anything", user=FRIEND)["text"]
 
 
 def test_groups_are_ignored(telegram):

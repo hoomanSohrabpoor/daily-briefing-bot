@@ -32,8 +32,13 @@ def all_active(conn: Connection) -> list[User]:
 
 
 def invite_code_is_valid(code: str) -> bool:
-    """Joining is closed when no INVITE_CODE is set. compare_digest: no timing leaks."""
-    return bool(config.INVITE_CODE) and hmac.compare_digest(code.strip().encode(), config.INVITE_CODE.encode())
+    """Joining is closed when no INVITE_CODE is set. compare_digest: no timing leaks.
+
+    Upper/lower case doesn't matter: people type codes on phones.
+    """
+    if not config.INVITE_CODE:
+        return False
+    return hmac.compare_digest(code.strip().lower().encode(), config.INVITE_CODE.lower().encode())
 
 
 def join(conn: Connection, user_id: int, chat_id: int, name: str) -> User:
