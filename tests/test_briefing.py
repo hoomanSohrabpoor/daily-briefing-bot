@@ -3,9 +3,9 @@ from datetime import date
 
 import httpx
 
-from app import briefing, db, tasks, weather
+from app import briefing, db, tasks, users, weather
 from app.weather import fetch_today as real_fetch_today  # the conftest replaces weather.fetch_today
-from tests.conftest import buttons
+from tests.conftest import FRIEND, OWNER, buttons
 
 
 def test_persian_date():
@@ -66,12 +66,32 @@ def test_evening_check(telegram):
     assert telegram.sent == []                       # quiet on days with no tasks
 
     with db.connect() as conn:
-        tasks.add(conn, "Gym daily", tasks.today())
+        tasks.add(conn, OWNER, "Gym daily", tasks.today())
     asyncio.run(briefing.send_evening(telegram))
     assert "⏭ Skip the rest today" in buttons(telegram.last["keyboard"])
     assert "⏰ Remind me in 1 hour" in buttons(telegram.last["keyboard"])
 
     with db.connect() as conn:
-        tasks.skip_open(conn, tasks.today())
+        tasks.skip_open(conn, OWNER, tasks.today())
     asyncio.run(briefing.send_evening(telegram))
     assert "Everything is done or skipped" in telegram.last["text"]
+
+
+def test_morning_briefing_goes_to_every_user_with_their_own_tasks(telegram):
+    with db.connect() as conn:
+        users.join(conn, FRIEND, FRIEND, "Friend")
+        tasks.add(conn, OWNER, "Gym daily", tasks.today())
+        tasks.add(conn, FRIEND, "Piano daily", tasks.today())
+    asyncio.run(briefing.send_morning(telegram))
+    lists = {s["chat_id"]: buttons(s["keyboard"]) for s in telegram.sent if s["keyboard"]}
+    assert lists == {OWNER: ["⬜ Gym"], FRIEND: ["⬜ Piano"]}
+
+
+def test_a_user_who_blocked_the_bot_is_deactivated(telegram):
+    with db.connect() as conn:
+        users.join(conn, FRIEND, FRIEND, "Friend")
+    telegram.blocked_by.add(FRIEND)
+    asyncio.run(briefing.send_morning(telegram))
+    assert {s["chat_id"] for s in telegram.sent} == {OWNER}     # the owner still got theirs
+    with db.connect() as conn:
+        assert users.get(conn, FRIEND) is None

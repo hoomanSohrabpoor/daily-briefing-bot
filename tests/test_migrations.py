@@ -4,7 +4,8 @@ from alembic.autogenerate import compare_metadata
 from alembic.migration import MigrationContext
 from sqlalchemy import inspect
 
-from app import db
+from app import db, users
+from tests.conftest import OWNER
 
 
 def test_migrations_match_the_table_definitions():
@@ -29,6 +30,7 @@ def test_old_database_without_migrations_is_upgraded(tmp_path):
                                   status TEXT NOT NULL CHECK (status IN ('done', 'skipped')), at TEXT NOT NULL,
                                   PRIMARY KEY (task_id, day));
         INSERT INTO tasks (name, schedule, created_at) VALUES ('Gym', 'daily', '2026-12-16T09:00:00+03:30');
+        INSERT INTO completions (task_id, day, status, at) VALUES (1, '2026-12-16', 'done', 'x');
     """)
     old.close()
 
@@ -37,5 +39,8 @@ def test_old_database_without_migrations_is_upgraded(tmp_path):
     db.migrate()
 
     with db.connect() as conn:
-        assert conn.execute(db.tasks.select()).first().name == "Gym"
-    assert "bot_state" in inspect(db.engine()).get_table_names()
+        task = conn.execute(db.tasks.select()).first()
+        assert (task.name, task.user_id) == ("Gym", OWNER)        # old tasks now belong to the owner
+        assert conn.execute(db.completions.select()).first().status == "done"   # history kept
+        assert users.get(conn, OWNER) is not None                 # the owner is a user
+    assert {"bot_state", "users"} <= set(inspect(db.engine()).get_table_names())

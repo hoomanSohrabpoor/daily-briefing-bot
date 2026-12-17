@@ -24,10 +24,19 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     with db.engine().connect() as connection:
+        sqlite = connection.dialect.name == "sqlite"
+        if sqlite:
+            # SQLite rebuilds a table to change a column; foreign key checks would block that copy.
+            # commit(): the PRAGMA only works outside a transaction, and Alembic needs to start its own.
+            connection.exec_driver_sql("PRAGMA foreign_keys = OFF")
+            connection.commit()
         # render_as_batch: SQLite can't change columns in place, so Alembic copies the table instead.
         context.configure(connection=connection, target_metadata=target_metadata, render_as_batch=True)
         with context.begin_transaction():
             context.run_migrations()
+        if sqlite:
+            connection.exec_driver_sql("PRAGMA foreign_keys = ON")
+            connection.commit()
 
 
 if context.is_offline_mode():

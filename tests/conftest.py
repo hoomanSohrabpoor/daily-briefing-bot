@@ -6,6 +6,7 @@ os.environ.update({
     "BOT_TOKEN": "123:test-token",
     "OWNER_ID": "1000",
     "WEBHOOK_SECRET": "test-secret",
+    "INVITE_CODE": "open-sesame",
     "PROXY_URL": "",
     "PUBLIC_URL": "",
     "RENDER_EXTERNAL_URL": "",
@@ -16,9 +17,12 @@ import pytest  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
 from app import db, weather  # noqa: E402
+from app.telegram import TelegramError  # noqa: E402
 
 OWNER = 1000
+FRIEND = 7297812912   # bigger than a 32-bit INTEGER, like real Telegram IDs: checks the BIGINT columns
 STRANGER = 2000
+INVITE_CODE = "open-sesame"
 
 
 class FakeTelegram:
@@ -26,8 +30,11 @@ class FakeTelegram:
 
     def __init__(self):
         self.sent = []
+        self.blocked_by = set()   # chat IDs of users who blocked the bot
 
     async def send_message(self, chat_id, text, keyboard=None):
+        if chat_id in self.blocked_by:
+            raise TelegramError("sendMessage", 403, "Forbidden: bot was blocked by the user")
         self.sent.append({"kind": "send", "chat_id": chat_id, "text": text, "keyboard": keyboard})
 
     async def edit_message(self, chat_id, message_id, text, keyboard=None):

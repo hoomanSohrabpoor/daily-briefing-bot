@@ -3,7 +3,7 @@ import logging
 from datetime import date
 from html import escape
 
-from app import briefing, config, db, scheduler, tasks
+from app import briefing, config, db, scheduler, tasks, users
 from app.briefing import Reply, task_list
 from app.telegram import Telegram, TelegramError
 
@@ -23,42 +23,74 @@ HELP = """<b>What I can do</b>
 Every day I send the briefing at {morning} and check what's left at {evening}.
 Every {weekly_day} at {weekly_time} I send the weekly report."""
 
+OWNER_HELP = """
 
-def cmd_help(conn, args: str, day: date) -> Reply:
-    return Reply(HELP.format(
+<b>Only for you (the owner)</b>
+/users – who uses the bot
+/kick 123456789 – remove a user by their ID"""
+
+NOT_A_MEMBER = "This is a private bot. If a friend gave you an invite code, send: /join CODE"
+
+
+# Every command gets the database connection, the user, the text after the command and today's date,
+# and returns a Reply. It never sends anything itself, which keeps it easy to test.
+
+def cmd_help(conn, user: users.User, args: str, day: date) -> Reply:
+    text = HELP.format(
         morning=config.MORNING_TIME,
         evening=config.EVENING_TIME,
         weekly_day=config.WEEKLY_REPORT_DAY.capitalize(),
         weekly_time=config.WEEKLY_REPORT_TIME,
-    ))
+    )
+    return Reply(text + (OWNER_HELP if user.id == config.OWNER_ID else ""))
 
 
-def cmd_tasks(conn, args: str, day: date) -> Reply:
-    return task_list(conn, day)
+def cmd_tasks(conn, user: users.User, args: str, day: date) -> Reply:
+    return task_list(conn, user.id, day)
 
 
-def cmd_add(conn, args: str, day: date) -> Reply:
-    task = tasks.add(conn, args, day)
+def cmd_add(conn, user: users.User, args: str, day: date) -> Reply:
+    task = tasks.add(conn, user.id, args, day)
     return Reply(f"Added <b>{escape(task.name)}</b> ({tasks.describe_schedule(task.schedule)}).")
 
 
-def cmd_done(conn, args: str, day: date) -> Reply:
+def cmd_done(conn, user: users.User, args: str, day: date) -> Reply:
     if not args:
         raise tasks.TaskError("Which task? For example: /done 2 or /done gym")
-    task = tasks.resolve(conn, args, day)
+    task = tasks.resolve(conn, user.id, args, day)
     tasks.set_done(conn, task.id, day, True)
     return Reply(f"✅ <b>{escape(task.name)}</b> is done.")
 
 
-def cmd_remove(conn, args: str, day: date) -> Reply:
+def cmd_remove(conn, user: users.User, args: str, day: date) -> Reply:
     if not args:
         raise tasks.TaskError("Which task? For example: /remove Gym")
-    name = tasks.remove(conn, args)
+    name = tasks.remove(conn, user.id, args)
     return Reply(f"Removed <b>{escape(name)}</b>.")
 
 
-def cmd_stats(conn, args: str, day: date) -> Reply:
-    return briefing.weekly_report(conn, day) or Reply("No stats yet. Add a task with /add Gym daily")
+def cmd_stats(conn, user: users.User, args: str, day: date) -> Reply:
+    return briefing.weekly_report(conn, user.id, day) or Reply("No stats yet. Add a task with /add Gym daily")
+
+
+def cmd_join(conn, user: users.User, args: str, day: date) -> Reply:
+    return Reply("You're already in. Send /help to see what I can do.")
+
+
+def cmd_users(conn, user: users.User, args: str, day: date) -> Reply:
+    members = users.all_active(conn)
+    lines = [f"• {escape(member.name) or '(no name)'} – <code>{member.id}</code>" for member in members]
+    return Reply(f"<b>Users ({len(members)})</b>\n" + "\n".join(lines))
+
+
+def cmd_kick(conn, user: users.User, args: str, day: date) -> Reply:
+    if not args.isdigit():
+        raise tasks.TaskError("Whose ID? Send /users to see them, then: /kick 123456789")
+    if int(args) == config.OWNER_ID:
+        raise tasks.TaskError("You can't remove yourself.")
+    if not users.deactivate(conn, int(args)):
+        raise tasks.TaskError("No active user with that ID.")
+    return Reply("Removed. Their tasks are kept, in case they join again.")
 
 
 COMMANDS = {
@@ -70,7 +102,24 @@ COMMANDS = {
     "done": cmd_done,  # "done gym" works without the slash too
     "/remove": cmd_remove,
     "/stats": cmd_stats,
+    "/join": cmd_join,
 }
+OWNER_COMMANDS = {
+    "/users": cmd_users,
+    "/kick": cmd_kick,
+}
+
+
+def _join(conn, message: dict, code: str) -> Reply:
+    """A stranger sent /join CODE."""
+    if not users.invite_code_is_valid(code):
+        return Reply("That invite code isn't right. Ask the person who invited you.")
+    sender = message["from"]
+    name = " ".join(filter(None, [sender.get("first_name"), sender.get("last_name")]))
+    member = users.join(conn, sender["id"], message["chat"]["id"], name)
+    logger.info("User %s joined", sender["id"])
+    welcome = f"Welcome, {escape(name) or 'friend'}! 👋\n\n"
+    return Reply(welcome + cmd_help(conn, member, "", tasks.today()).text)
 
 
 async def handle_update(update: dict, telegram: Telegram) -> None:
@@ -81,24 +130,41 @@ async def handle_update(update: dict, telegram: Telegram) -> None:
     message = update.get("message")
     if not message or "text" not in message:
         return
+    if message["chat"].get("type", "private") != "private":
+        return  # only private chats, never groups
     user_id = message["from"]["id"]
-    if user_id != config.OWNER_ID:
-        logger.info("Ignored a message from user %s", user_id)
-        return
-
     command, _, args = message["text"].strip().partition(" ")
     command = command.lower().split("@")[0]  # "/tasks@MyBot" -> "/tasks"
+    args = args.strip()
+
+    with db.connect() as conn:
+        user = users.get(conn, user_id)
+        if user is None:
+            # Not a member yet: only /join works. /start gets a hint; anything else is ignored.
+            if command == "/join":
+                reply = _join(conn, message, args)
+            elif command == "/start":
+                reply = Reply(NOT_A_MEMBER)
+            else:
+                logger.info("Ignored a message from non-member %s", user_id)
+                return
+    if user is None:
+        await telegram.send_message(message["chat"]["id"], reply.text)
+        return
+
     if command == "/briefing":
         # Sends two messages, so it doesn't fit the one-reply pattern below.
-        await briefing.send_morning(telegram)
+        await briefing.send_morning(telegram, only=user)
         return
     handler = COMMANDS.get(command)
+    if handler is None and user.id == config.OWNER_ID:
+        handler = OWNER_COMMANDS.get(command)
     if handler is None:
         reply = Reply("I don't know that one. Send /help to see what I can do.")
     else:
         try:
             with db.connect() as conn:
-                reply = handler(conn, args.strip(), tasks.today())
+                reply = handler(conn, user, args, tasks.today())
         except tasks.TaskError as error:
             reply = Reply(escape(str(error)))
     await telegram.send_message(message["chat"]["id"], reply.text, reply.keyboard)
@@ -115,8 +181,10 @@ def _parse_button(data: str) -> tuple[str, int | None, date, bool]:
 
 
 async def handle_button(query: dict, telegram: Telegram) -> None:
-    if query["from"]["id"] != config.OWNER_ID:
-        logger.info("Ignored a button tap from user %s", query["from"]["id"])
+    with db.connect() as conn:
+        user = users.get(conn, query["from"]["id"])
+    if user is None:
+        logger.info("Ignored a button tap from non-member %s", query["from"]["id"])
         return
 
     data = query.get("data", "")
@@ -125,7 +193,7 @@ async def handle_button(query: dict, telegram: Telegram) -> None:
         if not minutes.isdigit():
             await telegram.answer_callback(query["id"], "Unknown button.")
             return
-        run_at = scheduler.snooze_evening(telegram, int(minutes))
+        run_at = scheduler.snooze_evening(telegram, user, int(minutes))
         await telegram.answer_callback(query["id"], f"⏰ OK, I'll remind you at {run_at:%H:%M}")
         return
 
@@ -133,10 +201,10 @@ async def handle_button(query: dict, telegram: Telegram) -> None:
         action, task_id, day, evening = _parse_button(data)
         with db.connect() as conn:
             if action == "toggle":
-                popup = "Done ✅" if tasks.toggle(conn, task_id, day) else "Marked as not done"
+                popup = "Done ✅" if tasks.toggle(conn, user.id, task_id, day) else "Marked as not done"
             else:
-                popup = f"Skipped {tasks.skip_open(conn, day)} task(s)"
-            reply = task_list(conn, day, evening)
+                popup = f"Skipped {tasks.skip_open(conn, user.id, day)} task(s)"
+            reply = task_list(conn, user.id, day, evening)
     except tasks.TaskError as error:
         await telegram.answer_callback(query["id"], str(error))
         return

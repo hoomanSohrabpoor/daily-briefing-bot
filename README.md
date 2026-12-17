@@ -2,9 +2,10 @@
 
 [![CI](https://github.com/hoomanSohrabpoor/daily-briefing-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/hoomanSohrabpoor/daily-briefing-bot/actions/workflows/ci.yml)
 
-A personal Telegram bot that plans my day. Every morning it sends the Persian (Jalali) date, the weather
-in Rasht and my tasks for the day as tappable buttons. In the evening it reminds me what is still open,
-and every Sunday it sends a weekly report with streaks.
+A Telegram bot that plans my day, and my friends' days too. Every morning it sends the Persian (Jalali) date,
+the weather in Rasht and each person's tasks for the day as tappable buttons. In the evening it reminds them
+what is still open, and every Sunday it sends a weekly report with streaks. It runs 24/7 on free hosting
+(Render + Neon).
 
 **Stack:** Python 3.13 · FastAPI · SQLAlchemy · Alembic · PostgreSQL / SQLite · APScheduler · httpx ·
 pytest · Docker · GitHub Actions
@@ -17,7 +18,9 @@ pytest · Docker · GitHub Actions
 - **Flexible schedules:** every day, chosen weekdays, or one time.
 - **Evening check (21:00):** open tasks, with *Skip the rest today* and *Remind me in 1 hour* buttons.
 - **Streaks 🔥 and a weekly report** with a text bar chart per task.
-- **Owner only:** messages and button taps from anyone else are ignored.
+- **Multi-user, invite only:** friends join with `/join CODE`. Each person has their own tasks, streaks
+  and messages; nobody can see or change anyone else's. Everyone else is ignored.
+- **Owner tools:** `/users` lists who uses the bot, `/kick ID` removes someone (their history is kept).
 - **Survives restarts:** a briefing missed while the server was down is sent when it comes back, and never twice.
 
 | Command | What it does |
@@ -30,6 +33,8 @@ pytest · Docker · GitHub Actions
 | `/remove Gym` | Remove a task (its history is kept) |
 | `/stats` | The last 7 days, with streaks |
 | `/briefing` | Send the morning briefing now |
+| `/join CODE` | Join the bot with the invite code |
+| `/users`, `/kick ID` | Owner only: list or remove users |
 
 ## How it works
 
@@ -54,6 +59,9 @@ flowchart LR
   are separate tables, which keeps the history and makes stats and streaks simple queries.
   The same SQLAlchemy Core code runs on SQLite locally and PostgreSQL in production;
   Alembic migrations run automatically on startup.
+- **Users:** a `users` table and a `user_id` on every task. Every query filters by the user, and button taps
+  check that the task belongs to whoever tapped. Telegram IDs can exceed 32 bits, so the ID columns are `BIGINT`.
+  Migration `0003` moved the existing single-user data to the owner without losing history.
 - **Scheduler:** APScheduler runs inside the FastAPI process on Asia/Tehran time. Each scheduled message
   records the day it was sent, so a restart can catch up without sending anything twice.
 - **Graceful degradation:** if the weather service is down, the briefing is still sent without it.
@@ -84,6 +92,10 @@ python -m venv .venv
 copy .env.example .env        # then fill in BOT_TOKEN, OWNER_ID and WEBHOOK_SECRET
 ```
 
+> **Use a separate test bot locally.** A bot has only one webhook, so running the production bot's token
+> on your computer would take its messages away from the server. Create a second bot with
+> [@BotFather](https://t.me/BotFather) and put its token in your local `.env`.
+
 The simplest way is **polling** (no public address needed):
 
 ```bash
@@ -112,12 +124,17 @@ The CI runs every test on both **SQLite** and **PostgreSQL**, then builds the Do
 
 The bot runs on [Render](https://render.com/)'s free plan with a free [Neon](https://neon.tech/) PostgreSQL database:
 
-1. Create a Neon project and copy its connection string.
+1. Create a Neon project in the same region as Render (Oregon) and copy its connection string.
+   Use the **direct** connection (remove `-pooler` from the host name): Alembic changes tables on startup.
 2. On Render, create a **Blueprint** from this repo (it reads `render.yaml`). Fill in `BOT_TOKEN`, `OWNER_ID`
-   and `DATABASE_URL` (the Neon connection string). `WEBHOOK_SECRET` is generated for you.
-3. The webhook is registered automatically on startup, using Render's public URL.
+   and `DATABASE_URL` (the Neon connection string), and optionally `INVITE_CODE` for friends.
+   `WEBHOOK_SECRET` is generated for you.
+3. On startup the bot runs the migrations and registers its webhook, using Render's public URL.
+   Check it with `python -m scripts.set_webhook info`. A single `403` right after a deploy is normal:
+   Telegram's first call can still reach the old version.
 4. Free Render services sleep after 15 minutes without traffic, so a free monitor
    (for example [cron-job.org](https://cron-job.org/)) calls `/health` every 10 minutes to keep it awake.
+5. A briefing missed while the service was restarting is sent when it comes back (catch-up), never twice.
 
 ## Security
 
@@ -125,3 +142,5 @@ The bot runs on [Render](https://render.com/)'s free plan with a free [Neon](htt
 - Request logging that would print URLs containing the bot token is turned off.
 - All user text is HTML-escaped; all SQL uses bound parameters.
 - The webhook fails closed: without a configured secret, every call is refused.
+- The configured secret is hashed (SHA-256) before it is sent to Telegram, because Telegram only accepts
+  letters, digits, `_` and `-`. Any value works, including the base64 secret Render generates.

@@ -1,4 +1,5 @@
 """Build the bot's messages: the morning briefing, the task list and the evening check."""
+import logging
 from dataclasses import dataclass
 from datetime import date, timedelta
 from html import escape
@@ -6,8 +7,10 @@ from html import escape
 import jdatetime
 from sqlalchemy import Connection
 
-from app import config, db, tasks, weather
-from app.telegram import Telegram
+from app import db, tasks, users, weather
+from app.telegram import Telegram, TelegramError
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -21,12 +24,12 @@ def _label(task: tasks.Task, streak: int) -> str:
     return f"{icon} {task.name}" + (f"  🔥{streak}" if streak >= 2 else "")
 
 
-def task_list(conn: Connection, day: date, evening: bool = False) -> Reply:
-    """The day's tasks as a message with one button per task.
+def task_list(conn: Connection, user_id: int, day: date, evening: bool = False) -> Reply:
+    """The user's tasks for the day as a message with one button per task.
 
     The evening version has its own header and a "skip the rest" button.
     """
-    items = tasks.for_day(conn, day)
+    items = tasks.for_day(conn, user_id, day)
     day_text = f"{day:%A, %b} {day.day}"
     header = f"🌙 <b>Evening check</b> – {day_text}" if evening else f"<b>Tasks for {day_text}</b>"
     if not items:
@@ -61,9 +64,9 @@ def _bar(percent: int, width: int = 10) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
-def weekly_report(conn: Connection, day: date) -> Reply | None:
+def weekly_report(conn: Connection, user_id: int, day: date) -> Reply | None:
     """Last 7 days per task, with a text bar chart. None if there's nothing to report."""
-    rows = tasks.stats(conn, day)
+    rows = tasks.stats(conn, user_id, day)
     if not rows:
         return None
     first_day = day - timedelta(days=6)
@@ -102,30 +105,64 @@ def morning_header(day: date, weather_today: weather.Weather | None) -> str:
     )
 
 
-async def send_morning(telegram: Telegram) -> None:
-    """Two messages: the header, then the task list. Only the list is edited when a button is tapped."""
+def _recipients(only: users.User | None) -> list[users.User]:
+    """One user (a command like /briefing), or everyone (a scheduled job)."""
+    if only:
+        return [only]
+    with db.connect() as conn:
+        return users.all_active(conn)
+
+
+async def _send_each(telegram: Telegram, recipients: list[users.User], build) -> None:
+    """Send each user their own messages. One failing user must not stop the others."""
+    for user in recipients:
+        try:
+            with db.connect() as conn:
+                messages = build(conn, user)
+            for reply in messages:
+                await telegram.send_message(user.chat_id, reply.text, reply.keyboard)
+        except TelegramError as error:
+            if error.code == 403:  # the user blocked the bot: stop sending to them
+                with db.connect() as conn:
+                    users.deactivate(conn, user.id)
+                logger.info("User %s blocked the bot; deactivated", user.id)
+            else:
+                logger.exception("Could not send to user %s", user.id)
+        except Exception:
+            logger.exception("Could not send to user %s", user.id)
+
+
+async def send_morning(telegram: Telegram, only: users.User | None = None) -> None:
+    """Two messages per user: the header, then their task list (only the list is edited on taps)."""
     day = tasks.today()
-    await telegram.send_message(config.OWNER_ID, morning_header(day, await weather.fetch_today()))
-    with db.connect() as conn:
-        reply = task_list(conn, day)
-    await telegram.send_message(config.OWNER_ID, reply.text, reply.keyboard)
+    header = Reply(morning_header(day, await weather.fetch_today()))  # one weather call for everyone
+
+    def build(conn, user):
+        return [header, task_list(conn, user.id, day)]
+
+    await _send_each(telegram, _recipients(only), build)
 
 
-async def send_evening(telegram: Telegram) -> None:
-    """Remind about open tasks. Stay quiet on days with no tasks."""
+async def send_evening(telegram: Telegram, only: users.User | None = None) -> None:
+    """Remind each user about open tasks. Stay quiet for users with no tasks today."""
     day = tasks.today()
-    with db.connect() as conn:
-        items = tasks.for_day(conn, day)
-        reply = task_list(conn, day, evening=True)
-    if not items:
-        return
-    if not any(task.open for task in items):
-        reply = Reply("🌙 <b>Evening check</b>\nEverything is done or skipped today. 🎉")
-    await telegram.send_message(config.OWNER_ID, reply.text, reply.keyboard)
+
+    def build(conn, user):
+        items = tasks.for_day(conn, user.id, day)
+        if not items:
+            return []
+        if not any(task.open for task in items):
+            return [Reply("🌙 <b>Evening check</b>\nEverything is done or skipped today. 🎉")]
+        return [task_list(conn, user.id, day, evening=True)]
+
+    await _send_each(telegram, _recipients(only), build)
 
 
-async def send_weekly(telegram: Telegram) -> None:
-    with db.connect() as conn:
-        reply = weekly_report(conn, tasks.today())
-    if reply:
-        await telegram.send_message(config.OWNER_ID, reply.text)
+async def send_weekly(telegram: Telegram, only: users.User | None = None) -> None:
+    day = tasks.today()
+
+    def build(conn, user):
+        report = weekly_report(conn, user.id, day)
+        return [report] if report else []
+
+    await _send_each(telegram, _recipients(only), build)

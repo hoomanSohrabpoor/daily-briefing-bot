@@ -9,8 +9,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from sqlalchemy import (
-    CheckConstraint, Column, Connection, Engine, ForeignKey, Integer, MetaData, Table, Text, create_engine, event,
-    inspect, select,
+    BigInteger, CheckConstraint, Column, Connection, Engine, ForeignKey, Integer, MetaData, Table, Text, create_engine,
+    event, inspect, select,
 )
 from sqlalchemy.dialects import postgresql, sqlite
 
@@ -18,12 +18,25 @@ from app import config
 
 metadata = MetaData()
 
+# People who may use the bot: the owner, plus friends who joined with the invite code.
+# Telegram IDs can be larger than a 32-bit INTEGER (for example 7297812912), so they are BIGINT.
+users = Table(
+    "users",
+    metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=False),  # Telegram user ID
+    Column("chat_id", BigInteger, nullable=False),  # where to send scheduled messages
+    Column("name", Text, nullable=False, server_default=""),
+    Column("active", Integer, nullable=False, server_default="1"),  # 0 after /kick or if they block the bot
+    Column("joined_at", Text, nullable=False),
+)
+
 # Task definitions and daily results are kept apart: one row per task, plus
 # one row per task per day. That makes streaks and stats simple queries.
 tasks = Table(
     "tasks",
     metadata,
     Column("id", Integer, primary_key=True),
+    Column("user_id", BigInteger, ForeignKey("users.id", name="fk_tasks_user_id_users"), nullable=False, index=True),
     Column("name", Text, nullable=False),
     Column("schedule", Text, nullable=False),  # 'daily', 'mon,wed,fri' or 'once:2026-12-16'
     Column("active", Integer, nullable=False, server_default="1"),  # 0 after /remove; history is kept

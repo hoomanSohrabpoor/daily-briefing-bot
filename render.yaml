@@ -15,3 +15,6 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false
+      # Friends join with "/join CODE". Leave it empty to keep the bot owner-only.
+      - key: INVITE_CODE
+        sync: false

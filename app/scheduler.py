@@ -7,7 +7,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 
-from app import briefing, config, db, tasks
+from app import briefing, config, db, tasks, users
 from app.telegram import Telegram
 
 logger = logging.getLogger(__name__)
@@ -85,8 +85,8 @@ def create_scheduler(telegram: Telegram) -> AsyncIOScheduler:
     return scheduler
 
 
-def snooze_evening(telegram: Telegram, minutes: int) -> datetime:
-    """Send the evening check again in `minutes`. A new snooze replaces an older one.
+def snooze_evening(telegram: Telegram, user: users.User, minutes: int) -> datetime:
+    """Send this user's evening check again in `minutes`. A new snooze replaces their older one.
 
     Snoozes live in memory only, so a server restart forgets them.
     """
@@ -94,6 +94,7 @@ def snooze_evening(telegram: Telegram, minutes: int) -> datetime:
         raise RuntimeError("The scheduler is not running.")
     run_at = datetime.now(config.TIMEZONE) + timedelta(minutes=minutes)
     _scheduler.add_job(
-        briefing.send_evening, DateTrigger(run_at), args=[telegram], id="snooze", replace_existing=True
+        briefing.send_evening, DateTrigger(run_at), args=[telegram, user],
+        id=f"snooze:{user.id}", replace_existing=True,
     )
     return run_at

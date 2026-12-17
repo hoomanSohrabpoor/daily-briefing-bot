@@ -73,12 +73,14 @@ def _created(row: Row) -> date:
     return date.fromisoformat(row.created_at[:10])
 
 
-def _find_active(conn: Connection, name: str) -> Row | None:
-    query = select(t).where(t.c.active == 1, func.lower(t.c.name) == name.lower())
+def _find_active(conn: Connection, user_id: int, name: str) -> Row | None:
+    query = select(t).where(t.c.user_id == user_id, t.c.active == 1, func.lower(t.c.name) == name.lower())
     return conn.execute(query).first()
 
 
-def add(conn: Connection, text: str, day: date) -> Task:
+# Every function below takes the user's ID and only ever reads or changes that user's tasks.
+
+def add(conn: Connection, user_id: int, text: str, day: date) -> Task:
     """'Gym daily' -> daily, 'Gym mon,wed,fri' -> weekdays, 'Call bank' -> once, today."""
     words = text.split()
     if not words:
@@ -91,20 +93,20 @@ def add(conn: Connection, text: str, day: date) -> Task:
     name = " ".join(words)
     if len(name) > MAX_NAME_LENGTH:
         raise TaskError(f"That name is too long (max {MAX_NAME_LENGTH} characters).")
-    if _find_active(conn, name):
+    if _find_active(conn, user_id, name):
         raise TaskError(f"You already have a task called {name}.")
     task_id = conn.execute(
-        insert(t).values(name=name, schedule=schedule, created_at=_now()).returning(t.c.id)
+        insert(t).values(user_id=user_id, name=name, schedule=schedule, created_at=_now()).returning(t.c.id)
     ).scalar_one()
     return Task(task_id, name, schedule)
 
 
-def for_day(conn: Connection, day: date) -> list[Task]:
-    """Active tasks that are due on `day`, with their status for that day."""
+def for_day(conn: Connection, user_id: int, day: date) -> list[Task]:
+    """The user's active tasks that are due on `day`, with their status for that day."""
     query = (
         select(t.c.id, t.c.name, t.c.schedule, t.c.created_at, c.c.status)
         .select_from(t.outerjoin(c, and_(c.c.task_id == t.c.id, c.c.day == day.isoformat())))
-        .where(t.c.active == 1)
+        .where(t.c.user_id == user_id, t.c.active == 1)
         .order_by(t.c.id)
     )
     return [
@@ -114,9 +116,9 @@ def for_day(conn: Connection, day: date) -> list[Task]:
     ]
 
 
-def resolve(conn: Connection, text: str, day: date) -> Task:
+def resolve(conn: Connection, user_id: int, text: str, day: date) -> Task:
     """Find one of the day's tasks by its number in the list (1, 2, ...) or by name."""
-    todays = for_day(conn, day)
+    todays = for_day(conn, user_id, day)
     text = text.strip()
     if text.isdigit():
         number = int(text)
@@ -141,9 +143,11 @@ def set_done(conn: Connection, task_id: int, day: date, done: bool) -> None:
         conn.execute(delete(c).where(c.c.task_id == task_id, c.c.day == day.isoformat()))
 
 
-def toggle(conn: Connection, task_id: int, day: date) -> bool:
+def toggle(conn: Connection, user_id: int, task_id: int, day: date) -> bool:
     """Flip a task between done and not done for `day`. Returns the new state."""
-    if not conn.execute(select(t.c.id).where(t.c.id == task_id, t.c.active == 1)).first():
+    # The task ID comes from a button, so check it really is this user's task.
+    owned = select(t.c.id).where(t.c.id == task_id, t.c.user_id == user_id, t.c.active == 1)
+    if not conn.execute(owned).first():
         raise TaskError("This task was removed.")
     status = conn.execute(
         select(c.c.status).where(c.c.task_id == task_id, c.c.day == day.isoformat())
@@ -153,18 +157,18 @@ def toggle(conn: Connection, task_id: int, day: date) -> bool:
     return done
 
 
-def skip_open(conn: Connection, day: date) -> int:
+def skip_open(conn: Connection, user_id: int, day: date) -> int:
     """Mark every task still open on `day` as skipped. Returns how many."""
-    open_tasks = [task for task in for_day(conn, day) if task.open]
+    open_tasks = [task for task in for_day(conn, user_id, day) if task.open]
     if open_tasks:
         rows = [{"task_id": task.id, "day": day.isoformat(), "status": "skipped", "at": _now()} for task in open_tasks]
         conn.execute(db.insert_for(conn, c).values(rows).on_conflict_do_nothing())
     return len(open_tasks)
 
 
-def remove(conn: Connection, name: str) -> str:
+def remove(conn: Connection, user_id: int, name: str) -> str:
     """Hide a task. Its history stays in the database."""
-    row = _find_active(conn, name.strip())
+    row = _find_active(conn, user_id, name.strip())
     if not row:
         raise TaskError(f"No task called {name.strip()}. Send /tasks to see the list.")
     conn.execute(update(t).where(t.c.id == row.id).values(active=0))
@@ -207,11 +211,11 @@ class TaskStats:
         return round(100 * self.done / self.due)
 
 
-def stats(conn: Connection, day: date, days: int = 7) -> list[TaskStats]:
+def stats(conn: Connection, user_id: int, day: date, days: int = 7) -> list[TaskStats]:
     """For each active task: times done and times due over the last `days` days, plus its streak."""
     first_day = day - timedelta(days=days - 1)
     result = []
-    for row in conn.execute(select(t).where(t.c.active == 1).order_by(t.c.id)):
+    for row in conn.execute(select(t).where(t.c.user_id == user_id, t.c.active == 1).order_by(t.c.id)):
         task = Task(row.id, row.name, row.schedule, created=_created(row))
         due_days = [
             d for d in (first_day + timedelta(n) for n in range(days))

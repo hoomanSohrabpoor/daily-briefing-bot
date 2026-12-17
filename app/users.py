@@ -1,0 +1,52 @@
+"""Who may use the bot: the owner, plus friends who joined with the invite code."""
+import hmac
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import Connection, select, update
+
+from app import config, db
+
+u = db.users
+
+
+@dataclass
+class User:
+    id: int
+    chat_id: int
+    name: str
+
+
+def _user(row) -> User:
+    return User(row.id, row.chat_id, row.name)
+
+
+def get(conn: Connection, user_id: int) -> User | None:
+    """The user, if they are an active member."""
+    row = conn.execute(select(u).where(u.c.id == user_id, u.c.active == 1)).first()
+    return _user(row) if row else None
+
+
+def all_active(conn: Connection) -> list[User]:
+    return [_user(row) for row in conn.execute(select(u).where(u.c.active == 1).order_by(u.c.joined_at))]
+
+
+def invite_code_is_valid(code: str) -> bool:
+    """Joining is closed when no INVITE_CODE is set. compare_digest: no timing leaks."""
+    return bool(config.INVITE_CODE) and hmac.compare_digest(code.strip().encode(), config.INVITE_CODE.encode())
+
+
+def join(conn: Connection, user_id: int, chat_id: int, name: str) -> User:
+    """Add a user, or bring back one who was removed. Their old tasks are still there."""
+    now = datetime.now(config.TIMEZONE).isoformat(timespec="seconds")
+    statement = db.insert_for(conn, u).values(id=user_id, chat_id=chat_id, name=name, active=1, joined_at=now)
+    conn.execute(statement.on_conflict_do_update(
+        index_elements=[u.c.id], set_={"chat_id": chat_id, "name": name, "active": 1},
+    ))
+    return User(user_id, chat_id, name)
+
+
+def deactivate(conn: Connection, user_id: int) -> bool:
+    """Stop serving a user (after /kick, or when they blocked the bot). Returns False if unknown."""
+    result = conn.execute(update(u).where(u.c.id == user_id, u.c.active == 1).values(active=0))
+    return result.rowcount > 0

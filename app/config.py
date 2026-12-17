@@ -18,6 +18,8 @@ def telegram_safe_secret(raw: str) -> str:
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 OWNER_ID = int(os.environ["OWNER_ID"])
+# Friends join with "/join CODE". Empty = nobody else can join; only the owner uses the bot.
+INVITE_CODE = os.environ.get("INVITE_CODE", "").strip()
 # Telegram sends this back in a header on every webhook call, so we know the call is real.
 WEBHOOK_SECRET = telegram_safe_secret(os.environ.get("WEBHOOK_SECRET", ""))
 # Telegram is blocked in Iran, so locally we go through the VPN's proxy.

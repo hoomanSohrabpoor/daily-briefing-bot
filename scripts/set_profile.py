@@ -19,8 +19,8 @@ SHORT_DESCRIPTION = (
 DESCRIPTION = (
     "Every morning: the Persian (Jalali) date, the weather in Rasht and my tasks for the day.\n"
     "Tap a task to mark it done. In the evening it reminds me what is left.\n\n"
-    "This is a personal bot, so it only answers its owner.\n\n"
-    "Built with Python, FastAPI and SQLite.\n"
+    "This is a private bot: only its owner and invited friends can use it.\n\n"
+    "Built with Python, FastAPI and PostgreSQL.\n"
     f"Code: {GITHUB_URL}"
 )
 

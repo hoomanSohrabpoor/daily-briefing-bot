@@ -2,7 +2,8 @@ from datetime import date, timedelta
 
 import pytest
 
-from app import db, tasks
+from app import db, tasks, users
+from tests.conftest import FRIEND, OWNER
 
 WED = date(2026, 12, 16)
 
@@ -11,11 +12,12 @@ def ago(n: int) -> date:
     return tasks.today() - timedelta(days=n)
 
 
-def make_task(conn, name, schedule, created_days_ago, done=(), skipped=()) -> tasks.Task:
+def make_task(conn, name, schedule, created_days_ago, done=(), skipped=(), user_id=OWNER) -> tasks.Task:
     """Insert a task 'created N days ago' with chosen done/skipped days, to test history."""
     task_id = conn.execute(
         db.tasks.insert()
-        .values(name=name, schedule=schedule, created_at=f"{ago(created_days_ago)}T09:00:00+03:30")
+        .values(user_id=user_id, name=name, schedule=schedule,
+                created_at=f"{ago(created_days_ago)}T09:00:00+03:30")
         .returning(db.tasks.c.id)
     ).scalar_one()
     for n in done:
@@ -47,55 +49,73 @@ def test_is_due():
 
 def test_add_reads_the_schedule_word():
     with db.connect() as conn:
-        assert tasks.add(conn, "Gym daily", WED).schedule == "daily"
-        assert tasks.add(conn, "French mon,wed,fri", WED).schedule == "mon,wed,fri"
-        call = tasks.add(conn, "Call bank", WED)
+        assert tasks.add(conn, OWNER, "Gym daily", WED).schedule == "daily"
+        assert tasks.add(conn, OWNER, "French mon,wed,fri", WED).schedule == "mon,wed,fri"
+        call = tasks.add(conn, OWNER, "Call bank", WED)
     assert (call.name, call.schedule) == ("Call bank", "once:2026-12-16")
 
 
 def test_add_refuses_duplicates_and_long_names():
     with db.connect() as conn:
-        tasks.add(conn, "Gym daily", WED)
+        tasks.add(conn, OWNER, "Gym daily", WED)
         with pytest.raises(tasks.TaskError, match="already have"):
-            tasks.add(conn, "gym daily", WED)
+            tasks.add(conn, OWNER, "gym daily", WED)
         with pytest.raises(tasks.TaskError, match="too long"):
-            tasks.add(conn, "x" * 61, WED)
+            tasks.add(conn, OWNER, "x" * 61, WED)
         with pytest.raises(tasks.TaskError):
-            tasks.add(conn, "   ", WED)
+            tasks.add(conn, OWNER, "   ", WED)
 
 
 def test_for_day_only_shows_due_tasks():
     with db.connect() as conn:
-        tasks.add(conn, "Gym daily", WED)
-        tasks.add(conn, "Swim tue", WED)
-        tasks.add(conn, "Read wed", WED)
-        assert [t.name for t in tasks.for_day(conn, WED)] == ["Gym", "Read"]
+        tasks.add(conn, OWNER, "Gym daily", WED)
+        tasks.add(conn, OWNER, "Swim tue", WED)
+        tasks.add(conn, OWNER, "Read wed", WED)
+        assert [t.name for t in tasks.for_day(conn, OWNER, WED)] == ["Gym", "Read"]
 
 
 def test_toggle_skip_and_resolve():
     with db.connect() as conn:
-        gym = tasks.add(conn, "Gym daily", WED)
-        tasks.add(conn, "Read daily", WED)
-        assert tasks.toggle(conn, gym.id, WED) is True
-        assert tasks.toggle(conn, gym.id, WED) is False
-        assert tasks.resolve(conn, "2", WED).name == "Read"
-        assert tasks.resolve(conn, "gym", WED).name == "Gym"
-        assert tasks.skip_open(conn, WED) == 2
-        assert {t.status for t in tasks.for_day(conn, WED)} == {"skipped"}
-        assert tasks.skip_open(conn, WED) == 0
+        gym = tasks.add(conn, OWNER, "Gym daily", WED)
+        tasks.add(conn, OWNER, "Read daily", WED)
+        assert tasks.toggle(conn, OWNER, gym.id, WED) is True
+        assert tasks.toggle(conn, OWNER, gym.id, WED) is False
+        assert tasks.resolve(conn, OWNER, "2", WED).name == "Read"
+        assert tasks.resolve(conn, OWNER, "gym", WED).name == "Gym"
+        assert tasks.skip_open(conn, OWNER, WED) == 2
+        assert {t.status for t in tasks.for_day(conn, OWNER, WED)} == {"skipped"}
+        assert tasks.skip_open(conn, OWNER, WED) == 0
         with pytest.raises(tasks.TaskError, match="no task number 9"):
-            tasks.resolve(conn, "9", WED)
+            tasks.resolve(conn, OWNER, "9", WED)
 
 
 def test_remove_hides_task_but_keeps_history():
     with db.connect() as conn:
-        gym = tasks.add(conn, "Gym daily", WED)
+        gym = tasks.add(conn, OWNER, "Gym daily", WED)
         tasks.set_done(conn, gym.id, WED, True)
-        assert tasks.remove(conn, "GYM") == "Gym"
-        assert tasks.for_day(conn, WED) == []
+        assert tasks.remove(conn, OWNER, "GYM") == "Gym"
+        assert tasks.for_day(conn, OWNER, WED) == []
         assert conn.execute(db.completions.select()).first() is not None
         with pytest.raises(tasks.TaskError, match="removed"):
-            tasks.toggle(conn, gym.id, WED)
+            tasks.toggle(conn, OWNER, gym.id, WED)
+
+
+def test_users_only_see_and_change_their_own_tasks():
+    with db.connect() as conn:
+        users.join(conn, FRIEND, FRIEND, "Friend")
+        mine = tasks.add(conn, OWNER, "Gym daily", WED)
+        tasks.add(conn, FRIEND, "Gym daily", WED)                # same name is fine for another user
+        tasks.add(conn, FRIEND, "Piano daily", WED)
+
+        assert [t.name for t in tasks.for_day(conn, OWNER, WED)] == ["Gym"]
+        assert [t.name for t in tasks.for_day(conn, FRIEND, WED)] == ["Gym", "Piano"]
+        with pytest.raises(tasks.TaskError):
+            tasks.toggle(conn, FRIEND, mine.id, WED)              # a friend can't tick my task by its ID
+        with pytest.raises(tasks.TaskError):
+            tasks.remove(conn, OWNER, "Piano")                    # or I theirs
+        assert tasks.skip_open(conn, FRIEND, WED) == 2
+        assert tasks.for_day(conn, OWNER, WED)[0].open           # skipping theirs didn't touch mine
+        assert [s.name for s in tasks.stats(conn, OWNER, tasks.today())] == ["Gym"]
 
 
 def test_streak_rules():
@@ -121,6 +141,6 @@ def test_stats():
     with db.connect() as conn:
         make_task(conn, "Gym", "daily", 10, done=[0, 1, 2, 3, 4])
         make_task(conn, "New", "daily", 1, done=[0])
-        rows = {row.name: row for row in tasks.stats(conn, tasks.today())}
+        rows = {row.name: row for row in tasks.stats(conn, OWNER, tasks.today())}
     assert (rows["Gym"].done, rows["Gym"].due, rows["Gym"].percent, rows["Gym"].streak) == (5, 7, 71, 5)
     assert (rows["New"].done, rows["New"].due) == (1, 2)   # only days since it was created

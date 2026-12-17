@@ -1,11 +1,15 @@
 import asyncio
 
-from app import config, handlers, scheduler, tasks
-from tests.conftest import OWNER, STRANGER, buttons
+from app import config, db, handlers, scheduler, tasks, users
+from tests.conftest import FRIEND, INVITE_CODE, OWNER, STRANGER, buttons
 
 
-def say(telegram, text, user=OWNER):
-    update = {"update_id": 1, "message": {"from": {"id": user}, "chat": {"id": user}, "text": text}}
+def say(telegram, text, user=OWNER, chat_type="private"):
+    """Send a message as `user`; returns the bot's reply, or None if it didn't answer."""
+    telegram.sent.clear()
+    update = {"update_id": 1, "message": {
+        "from": {"id": user, "first_name": "Sam"}, "chat": {"id": user, "type": chat_type}, "text": text,
+    }}
     asyncio.run(handlers.handle_update(update, telegram))
     return telegram.last
 
@@ -19,9 +23,49 @@ def tap(telegram, data, user=OWNER):
     return telegram.sent
 
 
-def test_owner_lock(telegram):
+def test_strangers_are_ignored_except_for_start_and_join(telegram):
     assert say(telegram, "/tasks", user=STRANGER) is None
     assert tap(telegram, f"toggle:1:{tasks.today()}:m", user=STRANGER) == []
+    assert "/join CODE" in say(telegram, "/start", user=STRANGER)["text"]
+
+
+def test_join_with_the_invite_code(telegram):
+    assert "isn't right" in say(telegram, "/join wrong", user=FRIEND)["text"]
+    assert say(telegram, "/tasks", user=FRIEND) is None                # still not a member
+    assert "Welcome, Sam" in say(telegram, f"/join {INVITE_CODE}", user=FRIEND)["text"]
+    assert "Nothing to do" in say(telegram, "/tasks", user=FRIEND)["text"]
+    assert "already in" in say(telegram, f"/join {INVITE_CODE}", user=FRIEND)["text"]
+
+
+def test_joining_is_closed_without_an_invite_code(telegram, monkeypatch):
+    monkeypatch.setattr(config, "INVITE_CODE", "")
+    assert "isn't right" in say(telegram, "/join ", user=FRIEND)["text"]
+
+
+def test_groups_are_ignored(telegram):
+    assert say(telegram, "/tasks", chat_type="group") is None
+
+
+def test_friends_have_separate_lists(telegram):
+    say(telegram, f"/join {INVITE_CODE}", user=FRIEND)
+    say(telegram, "/add Gym daily")
+    say(telegram, "/add Piano daily", user=FRIEND)
+    assert buttons(say(telegram, "/tasks")["keyboard"]) == ["⬜ Gym"]
+    assert buttons(say(telegram, "/tasks", user=FRIEND)["keyboard"]) == ["⬜ Piano"]
+    gym_button = f"toggle:1:{tasks.today()}:m"
+    assert tap(telegram, gym_button, user=FRIEND)[0]["text"] == "This task was removed."   # not theirs
+
+
+def test_owner_commands(telegram):
+    say(telegram, f"/join {INVITE_CODE}", user=FRIEND)
+    assert str(FRIEND) in say(telegram, "/users")["text"]
+    assert "don't know" in say(telegram, "/users", user=FRIEND)["text"]        # owner only
+    assert "remove yourself" in say(telegram, f"/kick {OWNER}")["text"]
+    assert "Removed" in say(telegram, f"/kick {FRIEND}")["text"]
+    assert say(telegram, "/tasks", user=FRIEND) is None                        # kicked
+    assert "Only for you" in say(telegram, "/help")["text"]
+    say(telegram, f"/join {INVITE_CODE}", user=FRIEND)
+    assert "Only for you" not in say(telegram, "/help", user=FRIEND)["text"]
 
 
 def test_add_and_list(telegram):
@@ -53,8 +97,7 @@ def test_done_by_number_and_without_slash(telegram):
 
 def test_button_toggles_and_edits(telegram):
     say(telegram, "/add Gym daily")
-    day = tasks.today()
-    sent = tap(telegram, f"toggle:1:{day}:m")
+    sent = tap(telegram, f"toggle:1:{tasks.today()}:m")
     assert [s["kind"] for s in sent] == ["answer", "edit"]
     assert sent[0]["text"] == "Done ✅"
     assert buttons(sent[1]["keyboard"]) == ["✅ Gym"]
@@ -78,31 +121,33 @@ def test_unknown_button(telegram):
     assert tap(telegram, "snooze:abc")[0]["text"] == "Unknown button."
 
 
-def test_snooze_schedules_one_job(telegram):
+def test_snooze_is_per_user(telegram):
+    say(telegram, f"/join {INVITE_CODE}", user=FRIEND)
+
     async def run():
         sched = scheduler.create_scheduler(telegram)
         sched.start()
         try:
-            for minutes in ("60", "30"):
+            for user, minutes in ((OWNER, "60"), (OWNER, "30"), (FRIEND, "60")):
                 await handlers.handle_update({"update_id": 3, "callback_query": {
-                    "id": "q", "from": {"id": OWNER}, "data": f"snooze:{minutes}",
-                    "message": {"chat": {"id": OWNER}, "message_id": 5}}}, telegram)
-            return [job.id for job in sched.get_jobs()]
+                    "id": "q", "from": {"id": user}, "data": f"snooze:{minutes}",
+                    "message": {"chat": {"id": user}, "message_id": 5}}}, telegram)
+            return sorted(job.id for job in sched.get_jobs() if job.id.startswith("snooze"))
         finally:
             sched.shutdown(wait=False)
 
-    job_ids = asyncio.run(run())
-    assert job_ids.count("snooze") == 1     # the second snooze replaced the first
+    # My second snooze replaced my first; my friend's snooze is separate.
+    assert asyncio.run(run()) == [f"snooze:{OWNER}", f"snooze:{FRIEND}"]
     assert telegram.last["text"].startswith("⏰ OK, I'll remind you at")
 
 
-def test_briefing_command_sends_two_messages(telegram):
+def test_briefing_command_goes_only_to_the_sender(telegram):
+    say(telegram, f"/join {INVITE_CODE}", user=FRIEND)
     say(telegram, "/add Gym daily")
-    telegram.sent.clear()
     say(telegram, "/briefing")
     assert len(telegram.sent) == 2
     assert "Good morning" in telegram.sent[0]["text"]
-    assert all(s["chat_id"] == config.OWNER_ID for s in telegram.sent)
+    assert all(s["chat_id"] == OWNER for s in telegram.sent)
 
 
 def test_stats_command(telegram):
@@ -110,3 +155,12 @@ def test_stats_command(telegram):
     say(telegram, "/add Gym daily")
     say(telegram, "/done gym")
     assert "██████████ 100% (1/1)" in say(telegram, "/stats")["text"]
+
+
+def test_big_telegram_ids_are_stored(telegram):
+    """Real IDs like 7297812912 don't fit a 32-bit INTEGER; on Postgres this needs BIGINT."""
+    say(telegram, f"/join {INVITE_CODE}", user=FRIEND)
+    say(telegram, "/add Gym daily", user=FRIEND)
+    with db.connect() as conn:
+        assert users.get(conn, FRIEND).chat_id == FRIEND
+        assert tasks.for_day(conn, FRIEND, tasks.today())[0].name == "Gym"
