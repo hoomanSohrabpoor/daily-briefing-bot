@@ -1,3 +1,4 @@
+import hashlib
 import os
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -6,10 +7,19 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+def telegram_safe_secret(raw: str) -> str:
+    """Telegram allows only letters, digits, _ and - in a webhook secret.
+
+    Hosts like Render generate base64 secrets (with + / =), so we use a SHA-256 hash
+    of the configured value instead: 64 hex characters, always accepted.
+    """
+    return hashlib.sha256(raw.encode()).hexdigest() if raw else ""
+
+
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 OWNER_ID = int(os.environ["OWNER_ID"])
 # Telegram sends this back in a header on every webhook call, so we know the call is real.
-WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "")
+WEBHOOK_SECRET = telegram_safe_secret(os.environ.get("WEBHOOK_SECRET", ""))
 # Telegram is blocked in Iran, so locally we go through the VPN's proxy.
 # Leave PROXY_URL empty to connect directly (for example on a server).
 PROXY_URL = os.environ.get("PROXY_URL") or None
