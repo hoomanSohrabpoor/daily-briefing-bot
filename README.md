@@ -15,14 +15,17 @@ pytest · Docker · GitHub Actions
 - **Morning briefing (08:00):** Persian and Gregorian date, current weather, high/low and rain chance
   ([Open-Meteo](https://open-meteo.com/)), then today's tasks.
 - **Tasks with inline buttons:** tap a task to mark it done; the same message updates in place.
-- **Flexible schedules:** every day, chosen weekdays, or one time.
+- **Flexible schedules:** every day, chosen weekdays, or one time. Write a task once; it repeats by itself.
 - **Evening check (21:00):** open tasks, with *Skip the rest today* and *Remind me in 1 hour* buttons.
 - **Streaks 🔥 and a weekly report** with a text bar chart per task.
 - **Multi-user, invite only:** friends join with `/join CODE`. Each person has their own tasks, streaks
   and messages; nobody can see or change anyone else's. Everyone else is ignored. The code check ignores
   letter case, Persian/Arabic digits, invisible direction marks and dash styles, so codes typed on phones work.
-- **Owner tools:** `/users` lists who uses the bot, `/kick ID` removes someone (their history is kept).
+- **Owner tools:** `/users` lists who uses the bot, `/kick ID` removes someone and tells them (their history
+  is kept). The owner can never be locked out, even after blocking the bot.
 - **Survives restarts:** a briefing missed while the server was down is sent when it comes back, and never twice.
+- **Careful snoozes:** a reminder snoozed past midnight still shows the evening it came from, and removed users
+  don't get pending reminders.
 
 | Command | What it does |
 |---|---|
@@ -119,7 +122,10 @@ With Docker: `docker compose up --build`.
 .venv\Scripts\python.exe -m pytest
 ```
 
-The CI runs every test on both **SQLite** and **PostgreSQL**, then builds the Docker image.
+66 tests cover the task rules, streaks, every command and button, users kept apart, invite codes, migrations
+(including upgrading an old database), the webhook secret and the scheduled jobs. They use a temporary database
+and a fake Telegram client, so they never send real messages. The CI runs every test on both **SQLite** and
+**PostgreSQL**, then builds the Docker image.
 
 ## Deploy (free)
 
