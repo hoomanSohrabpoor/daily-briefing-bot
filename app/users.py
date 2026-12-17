@@ -65,6 +65,11 @@ def join(conn: Connection, user_id: int, chat_id: int, name: str) -> User:
 
 
 def deactivate(conn: Connection, user_id: int) -> bool:
-    """Stop serving a user (after /kick, or when they blocked the bot). Returns False if unknown."""
+    """Stop serving a user (after /kick, or when they blocked the bot). Returns False if unknown.
+
+    The owner is never deactivated: otherwise blocking the bot once would lock them out for good.
+    """
+    if user_id == config.OWNER_ID:
+        return False
     result = conn.execute(update(u).where(u.c.id == user_id, u.c.active == 1).values(active=0))
     return result.rowcount > 0

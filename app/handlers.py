@@ -30,6 +30,7 @@ OWNER_HELP = """
 /kick 123456789 – remove a user by their ID"""
 
 NOT_A_MEMBER = "This is a private bot. If a friend gave you an invite code, send: /join CODE"
+KICKED = "The owner removed you from this bot, so it won't answer you anymore. 👋"
 
 
 # Every command gets the database connection, the user, the text after the command and today's date,
@@ -65,7 +66,7 @@ def cmd_done(conn, user: users.User, args: str, day: date) -> Reply:
 def cmd_remove(conn, user: users.User, args: str, day: date) -> Reply:
     if not args:
         raise tasks.TaskError("Which task? For example: /remove Gym")
-    name = tasks.remove(conn, user.id, args)
+    name = tasks.remove(conn, user.id, args, day)
     return Reply(f"Removed <b>{escape(name)}</b>.")
 
 
@@ -88,9 +89,13 @@ def cmd_kick(conn, user: users.User, args: str, day: date) -> Reply:
         raise tasks.TaskError("Whose ID? Send /users to see them, then: /kick 123456789")
     if int(args) == config.OWNER_ID:
         raise tasks.TaskError("You can't remove yourself.")
-    if not users.deactivate(conn, int(args)):
+    member = users.get(conn, int(args))
+    if member is None or not users.deactivate(conn, member.id):
         raise tasks.TaskError("No active user with that ID.")
-    return Reply("Removed. Their tasks are kept, in case they join again.")
+    return Reply(
+        f"Removed {escape(member.name) or 'them'}. I told them. Their tasks are kept, in case they join again.",
+        notify=[(member.chat_id, KICKED)],
+    )
 
 
 COMMANDS = {
@@ -145,6 +150,9 @@ async def handle_update(update: dict, telegram: Telegram) -> None:
 
     with db.connect() as conn:
         user = users.get(conn, user_id)
+        if user is None and user_id == config.OWNER_ID:
+            # The owner can always use the bot, even if their row was missing or switched off.
+            user = users.join(conn, user_id, message["chat"]["id"], message["from"].get("first_name", "owner"))
         if user is None:
             # Not a member yet: only /join works. /start gets a hint; anything else is ignored.
             if command == "/join":
@@ -174,6 +182,12 @@ async def handle_update(update: dict, telegram: Telegram) -> None:
         except tasks.TaskError as error:
             reply = Reply(escape(str(error)))
     await telegram.send_message(message["chat"]["id"], reply.text, reply.keyboard)
+    for chat_id, text in reply.notify:
+        try:
+            await telegram.send_message(chat_id, text)
+        except TelegramError:
+            # For example, they had already blocked the bot. The main action still happened.
+            logger.info("Could not notify chat %s", chat_id)
 
 
 def _parse_button(data: str) -> tuple[str, int | None, date, bool]:

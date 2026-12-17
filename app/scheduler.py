@@ -94,7 +94,9 @@ def snooze_evening(telegram: Telegram, user: users.User, minutes: int) -> dateti
         raise RuntimeError("The scheduler is not running.")
     run_at = datetime.now(config.TIMEZONE) + timedelta(minutes=minutes)
     _scheduler.add_job(
-        briefing.send_evening, DateTrigger(run_at), args=[telegram, user],
+        # The day is fixed now: a snooze from 23:20 must not show tomorrow's list at 00:20.
+        briefing.send_evening, DateTrigger(run_at), args=[telegram, user, tasks.today()],
         id=f"snooze:{user.id}", replace_existing=True,
+        misfire_grace_time=600,  # the default is 1 second; a busy moment shouldn't drop the reminder
     )
     return run_at

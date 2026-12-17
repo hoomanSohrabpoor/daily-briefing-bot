@@ -93,11 +93,30 @@ def test_remove_hides_task_but_keeps_history():
     with db.connect() as conn:
         gym = tasks.add(conn, OWNER, "Gym daily", WED)
         tasks.set_done(conn, gym.id, WED, True)
-        assert tasks.remove(conn, OWNER, "GYM") == "Gym"
+        assert tasks.remove(conn, OWNER, "GYM", WED) == "Gym"
         assert tasks.for_day(conn, OWNER, WED) == []
         assert conn.execute(db.completions.select()).first() is not None
         with pytest.raises(tasks.TaskError, match="removed"):
             tasks.toggle(conn, OWNER, gym.id, WED)
+
+
+def test_a_one_time_task_can_be_added_again_on_another_day():
+    thu = WED + timedelta(days=1)
+    with db.connect() as conn:
+        tasks.add(conn, OWNER, "Call mom", WED)
+        with pytest.raises(tasks.TaskError, match="already have"):
+            tasks.add(conn, OWNER, "Call mom", WED)            # same day: still a duplicate
+        again = tasks.add(conn, OWNER, "Call mom", thu)          # next day: fine
+        assert tasks.remove(conn, OWNER, "call mom", thu) == "Call mom"
+        assert tasks.for_day(conn, OWNER, thu) == []
+        assert again.schedule == "once:2026-12-17"
+
+
+def test_error_messages_never_repeat_very_long_text():
+    with db.connect() as conn:
+        with pytest.raises(tasks.TaskError) as error:
+            tasks.remove(conn, OWNER, "x" * 5000, WED)
+    assert len(str(error.value)) < 200
 
 
 def test_users_only_see_and_change_their_own_tasks():
@@ -112,7 +131,7 @@ def test_users_only_see_and_change_their_own_tasks():
         with pytest.raises(tasks.TaskError):
             tasks.toggle(conn, FRIEND, mine.id, WED)              # a friend can't tick my task by its ID
         with pytest.raises(tasks.TaskError):
-            tasks.remove(conn, OWNER, "Piano")                    # or I theirs
+            tasks.remove(conn, OWNER, "Piano", WED)               # or I theirs
         assert tasks.skip_open(conn, FRIEND, WED) == 2
         assert tasks.for_day(conn, OWNER, WED)[0].open           # skipping theirs didn't touch mine
         assert [s.name for s in tasks.stats(conn, OWNER, tasks.today())] == ["Gym"]

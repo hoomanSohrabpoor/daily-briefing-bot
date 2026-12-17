@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 
 import httpx
 
@@ -85,6 +85,32 @@ def test_morning_briefing_goes_to_every_user_with_their_own_tasks(telegram):
     asyncio.run(briefing.send_morning(telegram))
     lists = {s["chat_id"]: buttons(s["keyboard"]) for s in telegram.sent if s["keyboard"]}
     assert lists == {OWNER: ["⬜ Gym"], FRIEND: ["⬜ Piano"]}
+
+
+def test_the_owner_is_never_deactivated(telegram):
+    telegram.blocked_by.add(OWNER)
+    asyncio.run(briefing.send_morning(telegram))
+    with db.connect() as conn:
+        assert users.get(conn, OWNER) is not None
+
+
+def test_a_snooze_after_midnight_shows_the_evening_it_came_from(telegram):
+    yesterday = tasks.today() - timedelta(days=1)
+    with db.connect() as conn:
+        owner = users.get(conn, OWNER)
+        tasks.add(conn, OWNER, "Gym daily", yesterday)
+    asyncio.run(briefing.send_evening(telegram, only=owner, day=yesterday))
+    skip_button = telegram.last["keyboard"]["inline_keyboard"][-1][1]["callback_data"]
+    assert skip_button == f"skip:{yesterday}"
+
+
+def test_a_removed_user_gets_no_pending_snooze(telegram):
+    with db.connect() as conn:
+        friend = users.join(conn, FRIEND, FRIEND, "Friend")
+        tasks.add(conn, FRIEND, "Piano daily", tasks.today())
+        users.deactivate(conn, FRIEND)
+    asyncio.run(briefing.send_evening(telegram, only=friend))
+    assert telegram.sent == []
 
 
 def test_a_user_who_blocked_the_bot_is_deactivated(telegram):

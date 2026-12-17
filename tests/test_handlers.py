@@ -75,11 +75,29 @@ def test_owner_commands(telegram):
     assert str(FRIEND) in say(telegram, "/users")["text"]
     assert "don't know" in say(telegram, "/users", user=FRIEND)["text"]        # owner only
     assert "remove yourself" in say(telegram, f"/kick {OWNER}")["text"]
-    assert "Removed" in say(telegram, f"/kick {FRIEND}")["text"]
+    say(telegram, f"/kick {FRIEND}")
+    reply_to_owner, note_to_friend = telegram.sent
+    assert reply_to_owner["chat_id"] == OWNER and "Removed Sam" in reply_to_owner["text"]
+    assert note_to_friend["chat_id"] == FRIEND and "removed you" in note_to_friend["text"]
+    assert "No active user" in say(telegram, f"/kick {FRIEND}")["text"]        # already removed
     assert say(telegram, "/tasks", user=FRIEND) is None                        # kicked
     assert "Only for you" in say(telegram, "/help")["text"]
     say(telegram, f"/join {INVITE_CODE}", user=FRIEND)
     assert "Only for you" not in say(telegram, "/help", user=FRIEND)["text"]
+
+
+def test_the_owner_gets_back_in_even_if_switched_off(telegram):
+    with db.connect() as conn:
+        conn.execute(db.users.update().where(db.users.c.id == OWNER).values(active=0))
+    assert "What I can do" in say(telegram, "/help")["text"]
+
+
+def test_kick_still_works_if_they_blocked_the_bot(telegram):
+    say(telegram, f"/join {INVITE_CODE}", user=FRIEND)
+    telegram.blocked_by.add(FRIEND)
+    assert "Removed" in say(telegram, f"/kick {FRIEND}")["text"]
+    with db.connect() as conn:
+        assert users.get(conn, FRIEND) is None
 
 
 def test_add_and_list(telegram):

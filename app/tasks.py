@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import Connection, Row, and_, delete, func, insert, select, update
+from sqlalchemy import Connection, Row, and_, delete, func, insert, not_, or_, select, update
 
 from app import config, db
 
@@ -73,9 +73,20 @@ def _created(row: Row) -> date:
     return date.fromisoformat(row.created_at[:10])
 
 
-def _find_active(conn: Connection, user_id: int, name: str) -> Row | None:
-    query = select(t).where(t.c.user_id == user_id, t.c.active == 1, func.lower(t.c.name) == name.lower())
+def _find_active(conn: Connection, user_id: int, name: str, day: date) -> Row | None:
+    """The user's current task with this name. A one-time task from a past day doesn't count anymore."""
+    still_current = or_(not_(t.c.schedule.like("once:%")), t.c.schedule >= f"once:{day.isoformat()}")
+    query = (
+        select(t)
+        .where(t.c.user_id == user_id, t.c.active == 1, func.lower(t.c.name) == name.lower(), still_current)
+        .order_by(t.c.id.desc())
+    )
     return conn.execute(query).first()
+
+
+def _short(text: str, limit: int = 60) -> str:
+    """User text inside an error message, cut so the reply can never pass Telegram's 4096-character limit."""
+    return text if len(text) <= limit else text[:limit] + "…"
 
 
 # Every function below takes the user's ID and only ever reads or changes that user's tasks.
@@ -93,7 +104,7 @@ def add(conn: Connection, user_id: int, text: str, day: date) -> Task:
     name = " ".join(words)
     if len(name) > MAX_NAME_LENGTH:
         raise TaskError(f"That name is too long (max {MAX_NAME_LENGTH} characters).")
-    if _find_active(conn, user_id, name):
+    if _find_active(conn, user_id, name, day):
         raise TaskError(f"You already have a task called {name}.")
     task_id = conn.execute(
         insert(t).values(user_id=user_id, name=name, schedule=schedule, created_at=_now()).returning(t.c.id)
@@ -128,7 +139,7 @@ def resolve(conn: Connection, user_id: int, text: str, day: date) -> Task:
     for task in todays:
         if task.name.lower() == text.lower():
             return task
-    raise TaskError(f"No task called {text} today. Send /tasks to see the list.")
+    raise TaskError(f"No task called {_short(text)} today. Send /tasks to see the list.")
 
 
 def set_done(conn: Connection, task_id: int, day: date, done: bool) -> None:
@@ -166,11 +177,11 @@ def skip_open(conn: Connection, user_id: int, day: date) -> int:
     return len(open_tasks)
 
 
-def remove(conn: Connection, user_id: int, name: str) -> str:
+def remove(conn: Connection, user_id: int, name: str, day: date) -> str:
     """Hide a task. Its history stays in the database."""
-    row = _find_active(conn, user_id, name.strip())
+    row = _find_active(conn, user_id, name.strip(), day)
     if not row:
-        raise TaskError(f"No task called {name.strip()}. Send /tasks to see the list.")
+        raise TaskError(f"No task called {_short(name.strip())}. Send /tasks to see the list.")
     conn.execute(update(t).where(t.c.id == row.id).values(active=0))
     return row.name
 

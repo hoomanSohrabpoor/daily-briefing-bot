@@ -1,6 +1,6 @@
 """Build the bot's messages: the morning briefing, the task list and the evening check."""
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from html import escape
 
@@ -17,6 +17,8 @@ logger = logging.getLogger(__name__)
 class Reply:
     text: str
     keyboard: dict | None = None
+    # Extra messages to other people, as (chat_id, text). For example: telling someone they were removed.
+    notify: list[tuple[int, str]] = field(default_factory=list)
 
 
 def _label(task: tasks.Task, streak: int) -> str:
@@ -106,10 +108,12 @@ def morning_header(day: date, weather_today: weather.Weather | None) -> str:
 
 
 def _recipients(only: users.User | None) -> list[users.User]:
-    """One user (a command like /briefing), or everyone (a scheduled job)."""
-    if only:
-        return [only]
+    """One user (a command or a snooze), or everyone (a scheduled job). Only people who are still members."""
     with db.connect() as conn:
+        if only:
+            # Checked again now: a snooze set earlier must not reach someone who was removed since.
+            member = users.get(conn, only.id)
+            return [member] if member else []
         return users.all_active(conn)
 
 
@@ -143,9 +147,12 @@ async def send_morning(telegram: Telegram, only: users.User | None = None) -> No
     await _send_each(telegram, _recipients(only), build)
 
 
-async def send_evening(telegram: Telegram, only: users.User | None = None) -> None:
-    """Remind each user about open tasks. Stay quiet for users with no tasks today."""
-    day = tasks.today()
+async def send_evening(telegram: Telegram, only: users.User | None = None, day: date | None = None) -> None:
+    """Remind each user about open tasks. Stay quiet for users with no tasks that day.
+
+    `day` is set by a snooze, so a reminder that arrives after midnight is still about the evening it came from.
+    """
+    day = day or tasks.today()
 
     def build(conn, user):
         items = tasks.for_day(conn, user.id, day)
