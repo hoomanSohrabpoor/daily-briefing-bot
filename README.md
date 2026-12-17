@@ -19,7 +19,8 @@ pytest · Docker · GitHub Actions
 - **Evening check (21:00):** open tasks, with *Skip the rest today* and *Remind me in 1 hour* buttons.
 - **Streaks 🔥 and a weekly report** with a text bar chart per task.
 - **Multi-user, invite only:** friends join with `/join CODE`. Each person has their own tasks, streaks
-  and messages; nobody can see or change anyone else's. Everyone else is ignored.
+  and messages; nobody can see or change anyone else's. Everyone else is ignored. The code check ignores
+  letter case, Persian/Arabic digits, invisible direction marks and dash styles, so codes typed on phones work.
 - **Owner tools:** `/users` lists who uses the bot, `/kick ID` removes someone (their history is kept).
 - **Survives restarts:** a briefing missed while the server was down is sent when it comes back, and never twice.
 
