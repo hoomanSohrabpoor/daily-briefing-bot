@@ -53,6 +53,19 @@ completions = Table(
     CheckConstraint("status IN ('done', 'skipped')", name="completions_status_check"),
 )
 
+# The AI chat's memory: earlier questions and answers, so follow-up questions make sense.
+ai_messages = Table(
+    "ai_messages",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("user_id", BigInteger, ForeignKey("users.id", name="fk_ai_messages_user_id_users"), nullable=False,
+           index=True),
+    Column("role", Text, nullable=False),  # 'user' or 'assistant'
+    Column("content", Text, nullable=False),
+    Column("created_at", Text, nullable=False),
+    CheckConstraint("role IN ('user', 'assistant')", name="ai_messages_role_check"),
+)
+
 # Small key/value store, for example which day the morning briefing was last sent.
 bot_state = Table(
     "bot_state",

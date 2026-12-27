@@ -18,3 +18,8 @@ services:
       # Friends join with "/join CODE". Leave it empty to keep the bot owner-only.
       - key: INVITE_CODE
         sync: false
+      # AI chat for the owner: set at least one of these (free keys from Groq or Google AI Studio).
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false

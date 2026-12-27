@@ -7,6 +7,8 @@ os.environ.update({
     "OWNER_ID": "1000",
     "WEBHOOK_SECRET": "test-secret",
     "INVITE_CODE": "open-sesame",
+    "GEMINI_API_KEY": "",
+    "GROQ_API_KEY": "",
     "PROXY_URL": "",
     "PUBLIC_URL": "",
     "RENDER_EXTERNAL_URL": "",
@@ -42,6 +44,9 @@ class FakeTelegram:
 
     async def answer_callback(self, callback_query_id, text=None):
         self.sent.append({"kind": "answer", "text": text})
+
+    async def send_typing(self, chat_id):
+        self.sent.append({"kind": "typing", "chat_id": chat_id, "text": "", "keyboard": None})
 
     @property
     def last(self):

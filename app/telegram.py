@@ -46,6 +46,10 @@ class Telegram:
             **_markup(keyboard),
         )
 
+    async def send_typing(self, chat_id: int):
+        """Show "typing..." in the chat for a few seconds, while a slow answer is being prepared."""
+        return await self.call("sendChatAction", chat_id=chat_id, action="typing")
+
     async def answer_callback(self, callback_query_id: str, text: str | None = None):
         """Stop the loading spinner on a tapped button, optionally with a short popup text."""
         extra = {"text": text} if text else {}

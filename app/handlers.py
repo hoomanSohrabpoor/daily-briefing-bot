@@ -1,4 +1,5 @@
 """Turn Telegram updates into actions. Used by both the webhook and the polling script."""
+import asyncio
 import logging
 import time
 from datetime import date
@@ -6,7 +7,7 @@ from html import escape
 
 from sqlalchemy import text
 
-from app import alerts, briefing, config, db, scheduler, tasks, users
+from app import ai, alerts, briefing, config, db, scheduler, tasks, users
 from app.briefing import Reply, task_list
 from app.telegram import Telegram, TelegramError
 
@@ -33,6 +34,9 @@ OWNER_HELP = """
 /users – who uses the bot
 /kick 123456789 – remove a user by their ID"""
 
+AI_HELP = """
+🤖 AI chat – tap the button at the bottom (or /ai) to ask an AI anything; /exit to stop"""
+
 NOT_A_MEMBER = "This is a private bot. If a friend gave you an invite code, send: /join CODE"
 KICKED = "The owner removed you from this bot, so it won't answer you anymore. 👋"
 
@@ -47,7 +51,12 @@ def cmd_help(conn, user: users.User, args: str, day: date) -> Reply:
         weekly_day=config.WEEKLY_REPORT_DAY.capitalize(),
         weekly_time=config.WEEKLY_REPORT_TIME,
     )
-    return Reply(text + (OWNER_HELP if user.id == config.OWNER_ID else ""))
+    if user.id != config.OWNER_ID:
+        return Reply(text)
+    if ai.enabled():
+        # The owner gets the 🤖 AI chat button at the bottom of the chat.
+        return Reply(text + OWNER_HELP + AI_HELP, MAIN_KEYBOARD)
+    return Reply(text + OWNER_HELP)
 
 
 def cmd_tasks(conn, user: users.User, args: str, day: date) -> Reply:
@@ -237,6 +246,8 @@ async def handle_update(update: dict, telegram: Telegram) -> None:
         await _send(telegram, message["chat"]["id"], reply)
         return
 
+    if await _handle_ai(telegram, user, message):
+        return
     if command == "/briefing":
         # Sends two messages, so it doesn't fit the one-reply pattern below.
         await briefing.send_morning(telegram, only=user)
@@ -253,6 +264,79 @@ async def handle_update(update: dict, telegram: Telegram) -> None:
         except tasks.TaskError as error:
             reply = Reply(escape(str(error)))
     await _send(telegram, message["chat"]["id"], reply)
+
+
+# ---------- AI chat (owner only) ----------
+
+AI_BUTTON = "🤖 AI chat"
+EXIT_AI_BUTTON = "⬅️ Exit AI"
+# A "reply keyboard": buttons that stay at the bottom of the chat instead of the normal keyboard.
+MAIN_KEYBOARD = {"keyboard": [[{"text": AI_BUTTON}]], "resize_keyboard": True, "is_persistent": True}
+AI_KEYBOARD = {"keyboard": [[{"text": EXIT_AI_BUTTON}]], "resize_keyboard": True, "is_persistent": True}
+
+_background: set = set()  # running AI answers; kept here so Python doesn't garbage-collect them midway
+
+
+async def _handle_ai(telegram: Telegram, user: users.User, message: dict) -> bool:
+    """Handle the AI buttons, and questions while AI chat is on. Returns True if the message was handled."""
+    if user.id != config.OWNER_ID or not ai.enabled():
+        return False
+    text, chat_id = message["text"].strip(), message["chat"]["id"]
+    if text in (AI_BUTTON, "/ai"):
+        with db.connect() as conn:
+            ai.turn_on(conn, user.id)
+        await telegram.send_message(
+            chat_id,
+            "🤖 <b>AI chat is on.</b> Ask me anything, in any language.\n"
+            "Your commands like /tasks still work. Tap <b>⬅️ Exit AI</b> to stop.",
+            AI_KEYBOARD,
+        )
+        return True
+    if text in (EXIT_AI_BUTTON, "/exit"):
+        with db.connect() as conn:
+            ai.turn_off(conn, user.id)
+        await telegram.send_message(chat_id, "AI chat is off. Tap 🤖 AI chat any time.", MAIN_KEYBOARD)
+        return True
+    if text.startswith("/"):  # commands always work, even in AI chat
+        return False
+    with db.connect() as conn:
+        if not ai.is_on(conn, user.id):
+            return False
+    # Answer in the background: Telegram expects the webhook to reply fast, and an AI answer takes seconds.
+    task = asyncio.create_task(_answer_with_ai(telegram, user, chat_id, text))
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return True
+
+
+async def _answer_with_ai(telegram: Telegram, user: users.User, chat_id: int, question: str) -> None:
+    try:
+        await telegram.send_typing(chat_id)
+        with db.connect() as conn:
+            messages = [*ai.history(conn, user.id), {"role": "user", "content": question}]
+        try:
+            answer = await ai.ask(messages)
+        except ai.AIUnavailable as error:
+            await telegram.send_message(chat_id, "Sorry, the AI isn't available right now. Try again in a minute.")
+            await alerts.alert(telegram, "asking the AI", error)
+            return
+        with db.connect() as conn:
+            ai.remember(conn, user.id, question, answer)
+        for chunk in ai.split_long(answer):
+            try:
+                await telegram.send_message(chat_id, ai.to_telegram_html(chunk))
+            except TelegramError:
+                # If the formatting confused Telegram, send the same text plainly.
+                await telegram.send_message(chat_id, escape(chunk))
+    except Exception as error:
+        logger.exception("AI answer failed")
+        await alerts.alert(telegram, "answering with the AI", error)
+
+
+async def finish_background() -> None:
+    """Wait for AI answers still being prepared (used by the polling script and tests)."""
+    while _background:
+        await asyncio.gather(*list(_background), return_exceptions=True)
 
 
 def _parse_button(data: str) -> tuple[str, int | None, date, bool]:
