@@ -130,8 +130,9 @@ With Docker: `docker compose up --build`.
 .venv\Scripts\python.exe -m pytest
 ```
 
-66 tests cover the task rules, streaks, every command and button, users kept apart, invite codes, migrations
-(including upgrading an old database), the webhook secret and the scheduled jobs. They use a temporary database
+90 tests cover the task rules, streaks, every command and button, users kept apart, invite codes, migrations
+(including upgrading an old database), the webhook secret, the scheduled jobs, the owner alerts and the AI chat
+(against a fake AI server, including fallback and web-search retries). They use a temporary database
 and a fake Telegram client, so they never send real messages. The CI runs every test on both **SQLite** and
 **PostgreSQL**, then builds the Docker image.
 
@@ -160,3 +161,8 @@ The bot runs on [Render](https://render.com/)'s free plan with a free [Neon](htt
 - The webhook fails closed: without a configured secret, every call is refused.
 - The configured secret is hashed (SHA-256) before it is sent to Telegram, because Telegram only accepts
   letters, digits, `_` and `-`. Any value works, including the base64 secret Render generates.
+- Dependencies are pinned to exact versions, so a new library release can't break a deploy by surprise.
+
+## License
+
+[MIT](LICENSE)
