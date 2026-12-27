@@ -26,8 +26,9 @@ pytest · Docker · GitHub Actions
   a stranger starts the bot (once per person) and when someone joins.
 - **Survives restarts:** a briefing missed while the server was down is sent when it comes back, and never twice.
 - **AI chat (owner only):** a 🤖 AI chat button opens a chat with a free AI (Gemini, with Groq as a fallback).
-  It remembers the last few messages, answers in the background with "typing…", and turns Markdown into safe
-  Telegram formatting. Commands keep working inside AI chat.
+  It remembers the last 20 messages, knows today's date, can search the web for recent information (Groq's
+  built-in search, with a plain retry if it isn't available), answers in the background with "typing…", and
+  turns Markdown into safe Telegram formatting. Commands keep working inside AI chat.
 - **Alerts for the owner:** if handling a message or a scheduled job fails, the owner gets a short note with the
   error type (secrets removed, at most once per 10 minutes per problem), plus a note on every restart.
   `/status` checks the database live and still answers when the database is down.

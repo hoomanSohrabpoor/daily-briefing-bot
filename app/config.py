@@ -44,7 +44,9 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
 GROQ_MODEL = os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
-AI_MEMORY = int(os.environ.get("AI_MEMORY", "10"))  # how many earlier messages the AI sees
+AI_MEMORY = int(os.environ.get("AI_MEMORY", "20"))  # how many earlier messages the AI sees
+AI_REASONING = os.environ.get("AI_REASONING", "medium")  # low / medium / high (gpt-oss models on Groq)
+AI_WEB_SEARCH = os.environ.get("AI_WEB_SEARCH", "on").lower() in ("on", "1", "true", "yes")
 # The deployed git commit (Render sets RENDER_GIT_COMMIT). Shown in the start-up note and /status.
 VERSION = os.environ.get("RENDER_GIT_COMMIT", "")[:7]
 

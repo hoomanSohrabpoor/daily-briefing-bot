@@ -24,6 +24,8 @@ class FakeAI:
             if self.gemini["status"] != 200:
                 return httpx.Response(self.gemini["status"])
             return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": self.gemini["text"]}]}}]})
+        if self.groq.get("reject_extras") and ("tools" in body or "reasoning_effort" in body):
+            return httpx.Response(400, json={"error": {"message": "tools not available"}})
         if self.groq["status"] != 200:
             return httpx.Response(self.groq["status"])
         return httpx.Response(200, json={"choices": [{"message": {"content": self.groq["text"]}}]})
@@ -66,6 +68,28 @@ def test_groq_answers_with_the_system_prompt_and_history(fake_ai):
     host, body, headers = fake_ai.requests[0]
     assert host == "api.groq.com" and headers["authorization"] == "Bearer gsk_test"
     assert body["messages"][0]["role"] == "system" and body["messages"][-1] == {"role": "user", "content": "hi"}
+
+
+def test_groq_thinks_more_and_can_search_the_web(fake_ai):
+    asyncio.run(ai.ask([{"role": "user", "content": "latest Python version?"}]))
+    body = fake_ai.requests[0][1]
+    assert body["reasoning_effort"] == "medium"
+    assert body["tools"] == [{"type": "browser_search"}]
+    assert "Today is" in body["messages"][0]["content"]                 # the AI knows today's date
+
+
+def test_without_web_search_on_the_plan_it_asks_again_plainly(fake_ai):
+    fake_ai.groq["reject_extras"] = True
+    assert asyncio.run(ai.ask([{"role": "user", "content": "hi"}])) == "Hello from Groq"
+    first, second = (request[1] for request in fake_ai.requests)
+    assert "tools" in first and "tools" not in second and "reasoning_effort" not in second
+
+
+def test_other_models_get_no_extras(fake_ai, monkeypatch):
+    monkeypatch.setattr(config, "GROQ_MODEL", "llama-3.3-70b-versatile")
+    asyncio.run(ai.ask([{"role": "user", "content": "hi"}]))
+    body = fake_ai.requests[0][1]
+    assert "tools" not in body and "reasoning_effort" not in body
 
 
 def test_gemini_first_then_groq_when_gemini_fails(fake_ai, monkeypatch):

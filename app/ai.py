@@ -11,10 +11,20 @@ from app import config, db
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = (
-    "You are a helpful assistant inside a Telegram bot. Answer clearly and keep it short unless asked for detail. "
-    "Reply in the same language the user writes in."
-)
+SYSTEM_PROMPT = """You are a knowledgeable, friendly assistant inside a personal Telegram bot. Today is {today}.
+
+- Reply in the language the user writes in. When you write Persian, write natural, fluent Persian.
+- Start with the direct answer, then explain. Match the length to the question: short for simple questions,
+  thorough and well structured for complex ones (short paragraphs, bullet lists, examples, code blocks).
+- For recent events, prices, versions or anything that may have changed, search the web if you can; otherwise
+  say that your information may be out of date.
+- If you are not sure, say so. Never invent facts, numbers, quotes or links.
+- Formatting: Telegram shows **bold**, `inline code` and ``` code blocks. Don't use tables."""
+
+
+def system_prompt() -> str:
+    today = datetime.now(config.TIMEZONE)
+    return SYSTEM_PROMPT.format(today=f"{today:%A, %B} {today.day}, {today.year} (Asia/Tehran time)")
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 MAX_CHUNK = 3000  # Telegram allows 4096 characters; HTML escaping can make text a little longer
@@ -69,7 +79,7 @@ async def _gemini(client: httpx.AsyncClient, messages: list[dict]) -> str:
         GEMINI_URL.format(model=config.GEMINI_MODEL),
         headers={"x-goog-api-key": config.GEMINI_API_KEY},  # in a header, never in the URL (URLs end up in logs)
         json={
-            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "systemInstruction": {"parts": [{"text": system_prompt()}]},
             # Gemini calls the AI's side "model" instead of "assistant".
             "contents": [
                 {"role": "model" if msg["role"] == "assistant" else "user", "parts": [{"text": msg["content"]}]}
@@ -83,13 +93,29 @@ async def _gemini(client: httpx.AsyncClient, messages: list[dict]) -> str:
 
 
 async def _groq(client: httpx.AsyncClient, messages: list[dict]) -> str:
-    response = await client.post(
-        GROQ_URL,
-        headers={"Authorization": f"Bearer {config.GROQ_API_KEY}"},
-        json={"model": config.GROQ_MODEL, "messages": [{"role": "system", "content": SYSTEM_PROMPT}, *messages]},
-    )
+    body = {"model": config.GROQ_MODEL, "messages": [{"role": "system", "content": system_prompt()}, *messages]}
+    extras = {}
+    if "gpt-oss" in config.GROQ_MODEL:  # only these models support thinking effort and built-in web search
+        if config.AI_REASONING:
+            extras["reasoning_effort"] = config.AI_REASONING
+        if config.AI_WEB_SEARCH:
+            extras["tools"] = [{"type": "browser_search"}]  # the model decides by itself when to search
+    if extras:
+        try:
+            return await _groq_call(client, {**body, **extras})
+        except (httpx.HTTPStatusError, ValueError) as error:
+            # Web search or reasoning may not be available on every plan: ask again without them.
+            logger.warning("Groq extras failed (%r); asking again without them", error)
+    return await _groq_call(client, body)
+
+
+async def _groq_call(client: httpx.AsyncClient, body: dict) -> str:
+    response = await client.post(GROQ_URL, headers={"Authorization": f"Bearer {config.GROQ_API_KEY}"}, json=body)
     response.raise_for_status()
-    return response.json()["choices"][0]["message"]["content"] or ""
+    answer = response.json()["choices"][0]["message"].get("content") or ""
+    if not answer.strip():
+        raise ValueError("empty answer")  # happens sometimes after a web search
+    return answer
 
 
 async def ask(messages: list[dict]) -> str:
