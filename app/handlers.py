@@ -1,9 +1,12 @@
 """Turn Telegram updates into actions. Used by both the webhook and the polling script."""
 import logging
+import time
 from datetime import date
 from html import escape
 
-from app import briefing, config, db, scheduler, tasks, users
+from sqlalchemy import text
+
+from app import alerts, briefing, config, db, scheduler, tasks, users
 from app.briefing import Reply, task_list
 from app.telegram import Telegram, TelegramError
 
@@ -26,6 +29,7 @@ Every {weekly_day} at {weekly_time} I send the weekly report."""
 OWNER_HELP = """
 
 <b>Only for you (the owner)</b>
+/status – is the bot healthy? (checks the database live)
 /users – who uses the bot
 /kick 123456789 – remove a user by their ID"""
 
@@ -115,6 +119,33 @@ OWNER_COMMANDS = {
 }
 
 
+_STARTED = time.monotonic()
+
+
+def status_report() -> str:
+    """Owner-only health check: uptime, version, a live database test and the next scheduled messages."""
+    up = int(time.monotonic() - _STARTED)
+    lines = [
+        "🩺 <b>Bot status</b>",
+        f"Running for {up // 3600}h {up % 3600 // 60}m · version <code>{config.VERSION or 'local'}</code>",
+    ]
+    started = time.perf_counter()
+    try:
+        with db.connect() as conn:
+            conn.execute(text("SELECT 1"))
+            members = len(users.all_active(conn))
+        lines.append(f"Database: ✅ OK ({(time.perf_counter() - started) * 1000:.0f} ms) · {members} member(s)")
+    except Exception as error:
+        lines.append(f"Database: ❌ <code>{escape(type(error).__name__)}</code>\n{escape(alerts.clean(str(error)))}")
+    runs = scheduler.next_runs()
+    if not runs:
+        lines.append("Scheduler: ❌ not running")
+    for job in ("morning", "evening", "weekly"):
+        if job in runs:
+            lines.append(f"Next {job} message: {runs[job]:%a %H:%M}")
+    return "\n".join(lines)
+
+
 def _join(conn, message: dict, code: str) -> Reply:
     """A stranger sent /join CODE."""
     if not code:
@@ -182,6 +213,11 @@ async def handle_update(update: dict, telegram: Telegram) -> None:
     command, _, args = message["text"].strip().partition(" ")
     command = command.lower().split("@")[0]  # "/tasks@MyBot" -> "/tasks"
     args = args.strip()
+
+    if user_id == config.OWNER_ID and command == "/status":
+        # Before any database use, so it still answers when the database is the problem.
+        await telegram.send_message(message["chat"]["id"], status_report())
+        return
 
     with db.connect() as conn:
         user = users.get(conn, user_id)

@@ -3,11 +3,13 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, time, timedelta
 
+import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 
-from app import briefing, config, db, tasks, users
+from app import alerts, briefing, config, db, tasks, users
 from app.telegram import Telegram
 
 logger = logging.getLogger(__name__)
@@ -42,12 +44,17 @@ async def run_once(job: str, telegram: Telegram) -> None:
     """
     key = f"{job}_sent"
     day = tasks.today().isoformat()
-    with db.connect() as conn:
-        if db.get_state(conn, key) == day:
-            return
-    await JOBS[job](telegram)
-    with db.connect() as conn:
-        db.set_state(conn, key, day)
+    try:
+        with db.connect() as conn:
+            if db.get_state(conn, key) == day:
+                return
+        await JOBS[job](telegram)
+        with db.connect() as conn:
+            db.set_state(conn, key, day)
+    except Exception as error:
+        # Without this, a failed briefing would only show up in the server logs.
+        logger.exception("The %s job failed", job)
+        await alerts.alert(telegram, f"sending the {job} message", error)
 
 
 async def catch_up(telegram: Telegram) -> None:
@@ -62,8 +69,29 @@ async def catch_up(telegram: Telegram) -> None:
         weekly_day = config.WEEKLY_REPORT_DAY.lower()[:3]
         if tasks.WEEKDAYS[now.weekday()] == weekly_day and clock >= _parse(config.WEEKLY_REPORT_TIME):
             await run_once("weekly", telegram)
-    except Exception:
+    except Exception as error:
         logger.exception("Catch-up after restart failed")
+        await alerts.alert(telegram, "catching up after a restart", error)
+
+
+async def keep_awake() -> None:
+    """Render's free plan sleeps after 15 minutes without requests.
+
+    Calling our own public address goes out to the internet and back in through Render's front door,
+    so it counts as a visitor. Every 10 minutes means the bot never sleeps. cron-job.org stays as a backup.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=30, proxy=config.PROXY_URL, trust_env=False) as client:
+            await client.get(f"{config.PUBLIC_URL}/health")
+    except httpx.HTTPError as error:
+        logger.warning("Keep-awake ping failed: %r", error)
+
+
+def next_runs() -> dict[str, datetime]:
+    """When each scheduled job runs next (for /status). Empty if the scheduler isn't running."""
+    if _scheduler is None:
+        return {}
+    return {job.id: job.next_run_time for job in _scheduler.get_jobs() if job.next_run_time}
 
 
 def create_scheduler(telegram: Telegram) -> AsyncIOScheduler:
@@ -81,6 +109,8 @@ def create_scheduler(telegram: Telegram) -> AsyncIOScheduler:
         id="weekly",
         **options,
     )
+    if config.PUBLIC_URL:  # only on a server; locally there's nothing to keep awake
+        scheduler.add_job(keep_awake, IntervalTrigger(minutes=10), id="keep_awake", coalesce=True)
     _scheduler = scheduler
     return scheduler
 

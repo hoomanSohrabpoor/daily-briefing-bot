@@ -25,6 +25,9 @@ pytest · Docker · GitHub Actions
   is kept). The owner can never be locked out, even after blocking the bot. The owner also gets a note when
   a stranger starts the bot (once per person) and when someone joins.
 - **Survives restarts:** a briefing missed while the server was down is sent when it comes back, and never twice.
+- **Alerts for the owner:** if handling a message or a scheduled job fails, the owner gets a short note with the
+  error type (secrets removed, at most once per 10 minutes per problem), plus a note on every restart.
+  `/status` checks the database live and still answers when the database is down.
 - **Careful snoozes:** a reminder snoozed past midnight still shows the evening it came from, and removed users
   don't get pending reminders.
 
@@ -140,8 +143,9 @@ The bot runs on [Render](https://render.com/)'s free plan with a free [Neon](htt
 3. On startup the bot runs the migrations and registers its webhook, using Render's public URL.
    Check it with `python -m scripts.set_webhook info`. A single `403` right after a deploy is normal:
    Telegram's first call can still reach the old version.
-4. Free Render services sleep after 15 minutes without traffic, so a free monitor
-   (for example [cron-job.org](https://cron-job.org/)) calls `/health` every 10 minutes to keep it awake.
+4. Free Render services sleep after 15 minutes without traffic. The bot calls its own public `/health` every
+   10 minutes (which counts as traffic), and a free monitor (for example [cron-job.org](https://cron-job.org/))
+   does the same from outside as a backup.
 5. A briefing missed while the service was restarting is sent when it comes back (catch-up), never twice.
 
 ## Security

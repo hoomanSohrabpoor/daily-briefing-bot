@@ -38,6 +38,8 @@ MORNING_TIME = os.environ.get("MORNING_TIME", "08:00")
 EVENING_TIME = os.environ.get("EVENING_TIME", "21:00")
 WEEKLY_REPORT_DAY = os.environ.get("WEEKLY_REPORT_DAY", "sun")  # mon, tue, ... sun
 WEEKLY_REPORT_TIME = os.environ.get("WEEKLY_REPORT_TIME", "20:00")
+# The deployed git commit (Render sets RENDER_GIT_COMMIT). Shown in the start-up note and /status.
+VERSION = os.environ.get("RENDER_GIT_COMMIT", "")[:7]
 
 
 def _database_url() -> str:

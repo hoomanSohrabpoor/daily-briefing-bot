@@ -7,7 +7,7 @@ from html import escape
 import jdatetime
 from sqlalchemy import Connection
 
-from app import db, tasks, users, weather
+from app import alerts, db, tasks, users, weather
 from app.telegram import Telegram, TelegramError
 
 logger = logging.getLogger(__name__)
@@ -132,8 +132,10 @@ async def _send_each(telegram: Telegram, recipients: list[users.User], build) ->
                 logger.info("User %s blocked the bot; deactivated", user.id)
             else:
                 logger.exception("Could not send to user %s", user.id)
-        except Exception:
+                await alerts.alert(telegram, f"sending a scheduled message to {user.id}", error)
+        except Exception as error:
             logger.exception("Could not send to user %s", user.id)
+            await alerts.alert(telegram, f"preparing a scheduled message for {user.id}", error)
 
 
 async def send_morning(telegram: Telegram, only: users.User | None = None) -> None:

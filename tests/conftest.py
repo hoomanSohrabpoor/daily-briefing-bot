@@ -16,7 +16,7 @@ os.environ.update({
 import pytest  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
-from app import db, weather  # noqa: E402
+from app import alerts, db, weather  # noqa: E402
 from app.telegram import TelegramError  # noqa: E402
 
 OWNER = 1000
@@ -67,6 +67,12 @@ def database(tmp_path):
             conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
     engine.dispose()
     db.engine().dispose()
+
+
+@pytest.fixture(autouse=True)
+def fresh_alerts():
+    """Alerts remember what they sent (to avoid repeats); every test starts with a clean memory."""
+    alerts._last_sent.clear()
 
 
 @pytest.fixture(autouse=True)

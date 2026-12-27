@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Request
 
-from app import config, db
+from app import alerts, config, db
 from app.handlers import handle_update
 from app.scheduler import catch_up, create_scheduler
 from app.telegram import Telegram
@@ -31,6 +31,12 @@ async def lifespan(app: FastAPI):
     scheduler.start()
     # Send anything missed while the bot was off. In the background, so startup stays fast.
     app.state.catch_up = asyncio.create_task(catch_up(app.state.telegram))
+    # Tell the owner the bot (re)started: frequent restarts are a sign of trouble on the host.
+    try:
+        version = config.VERSION or "local"
+        await app.state.telegram.send_message(config.OWNER_ID, f"🔄 Bot started (version <code>{version}</code>).")
+    except Exception:
+        logger.exception("Could not send the start-up note")
     yield
     scheduler.shutdown(wait=False)
     await app.state.telegram.close()
@@ -57,7 +63,9 @@ async def webhook(
     update = await request.json()
     try:
         await handle_update(update, request.app.state.telegram)
-    except Exception:
+    except Exception as error:
         # Still answer 200: otherwise Telegram keeps re-sending the same update.
+        # But tell the owner, so a hidden failure doesn't look like "the bot just stopped".
         logger.exception("Failed to handle update %s", update.get("update_id"))
+        await alerts.alert(request.app.state.telegram, "handling a message", error)
     return {"ok": True}
